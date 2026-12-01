@@ -85,7 +85,7 @@ import { DailyStatsRows } from "../components/dashboard/DailyStatsRows";
 import { isUserOnEmploymentPause, toLocalISOString } from "../services/utils";
 import { getRadiographerCycleMonthKey } from "../services/radiographerCycleDates";
 import { getConsecutiveWorkCheckDates, getConsecutiveWorkWarnings } from "../services/radiographerConsecutiveWork";
-import { loadRadiographerStatisticsMonths } from "../services/radiographerStatisticsData";
+import { mergeStatisticsRanges } from "../services/statisticsCoverage";
 import { loadChineseFontToDoc } from "../services/pdfUtils";
 import {
   getAutomaticRadiographerWorkTime,
@@ -780,16 +780,14 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
   ]);
 
   const workCheckDates = getConsecutiveWorkCheckDates(dateRange);
-  const workCheckMonthsKey = JSON.stringify([...new Set(workCheckDates.map((date) => date.slice(0, 7)))]);
+  const workCheckMonthsKey = JSON.stringify(mergeStatisticsRanges(workCheckDates.map(date => ({ startDate: date, endDate: date }))));
   const [loadedWorkCheckMonths, setLoadedWorkCheckMonths] = useState("");
   const [workCheckError, setWorkCheckError] = useState(false);
   useEffect(() => {
     let cancelled = false;
     setLoadedWorkCheckMonths("");
     setWorkCheckError(false);
-    loadRadiographerStatisticsMonths(JSON.parse(workCheckMonthsKey), (year, month) =>
-      db.loadDataForMonth(year, month, { requireComplete: true }),
-    ).then(() => {
+    db.loadStatisticsRanges("radiographer", JSON.parse(workCheckMonthsKey)).then(() => {
       if (!cancelled) setLoadedWorkCheckMonths(workCheckMonthsKey);
     }).catch(() => {
       if (!cancelled) setWorkCheckError(true);

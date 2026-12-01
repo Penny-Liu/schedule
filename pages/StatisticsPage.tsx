@@ -52,7 +52,7 @@ import {
 import { loadExcelJS } from "../services/exportLibraries";
 import { getEmploymentPause, isUserOnEmploymentPause, toLocalISOString } from "../services/utils";
 import { getRadiographerCycleMonthKey, getRadiographerDefaultDatesForMonth } from "../services/radiographerCycleDates";
-import { getRadiographerStatisticsMonths, loadRadiographerStatisticsMonths } from "../services/radiographerStatisticsData";
+import { getPersonalStatisticsRanges } from "../services/statisticsCoverage";
 import ExamDurationAnalysis from "../components/dashboard/ExamDurationAnalysis";
 import RadiographerWorkloadPage from "../pages/RadiographerWorkloadPage";
 import PhysicianWorkloadAnalysis from "../components/dashboard/PhysicianWorkloadAnalysis";
@@ -248,7 +248,7 @@ const StatisticsPage: React.FC<StatisticsPageProps> = ({ currentUser }) => {
     return buildDateRange(defaults.startDate, defaults.endDate);
   }, [selectedMonth, cycles]);
 
-  const statisticsMonthsKey = JSON.stringify(getRadiographerStatisticsMonths(
+  const statisticsMonthsKey = JSON.stringify(getPersonalStatisticsRanges(
     activeTab === "cycles"
       ? getDefaultDatesForMonth(selectedMonth)
       : { startDate: dateRange[0], endDate: dateRange[dateRange.length - 1] },
@@ -265,9 +265,7 @@ const StatisticsPage: React.FC<StatisticsPageProps> = ({ currentUser }) => {
     let cancelled = false;
     setLoadedStatisticsMonths("");
     setStatisticsLoadError("");
-    loadRadiographerStatisticsMonths(JSON.parse(statisticsMonthsKey), (year, month) =>
-      db.loadDataForMonth(year, month, { requireComplete: true }),
-    ).then(() => {
+    db.loadStatisticsRanges("radiographer", JSON.parse(statisticsMonthsKey), statisticsLoadAttempt > 0).then(() => {
       if (!cancelled) setLoadedStatisticsMonths(statisticsMonthsKey);
     }).catch((error) => {
       if (!cancelled) setStatisticsLoadError(error.message || "班表資料載入失敗，請重試。");
@@ -471,7 +469,7 @@ const StatisticsPage: React.FC<StatisticsPageProps> = ({ currentUser }) => {
       stats.onSite = stats.totalWork - stats.remote;
       return stats;
     });
-  }, [users, dateRange, shifts, cloudSchedule, cycleMonthKey]);
+  }, [users, dateRange, shifts, cloudSchedule, doctorShifts, cycleMonthKey]);
 
   // ── Personal Cycle helpers (already moved up) ──
 

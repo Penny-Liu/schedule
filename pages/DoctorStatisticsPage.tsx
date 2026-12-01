@@ -1,4 +1,5 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import { getPersonalStatisticsRanges } from "../services/statisticsCoverage";
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { db } from '../services/store';
 import { UserRole, Doctor } from '../types';
 import { BarChart3, Calendar, Save, AlertCircle, ChevronLeft, ChevronRight, FileText, FileSpreadsheet } from 'lucide-react';
@@ -14,10 +15,16 @@ const DoctorStatisticsPage: React.FC<DoctorStatisticsPageProps> = ({ currentUser
   const [savingId, setSavingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const pendingCycleEdits = useRef(new Set<string>());
+
   // Sync doctors with DB and handle updates
   useEffect(() => {
     const refreshDoctors = () => {
-      setDoctors(db.getDoctors().filter(d => !d.isPartTime));
+      setDoctors(previous => db.getDoctors().filter(d => !d.isPartTime).map(doctor => {
+        const draft = previous.find(row => row.id === doctor.id);
+        return pendingCycleEdits.current.has(doctor.id) && draft
+          ? { ...doctor, personalCycles: draft.personalCycles } : doctor;
+      }));
     };
     refreshDoctors();
     return db.subscribe(refreshDoctors);
@@ -43,6 +50,23 @@ const DoctorStatisticsPage: React.FC<DoctorStatisticsPageProps> = ({ currentUser
     };
   };
 
+  const rangesKey = JSON.stringify(getPersonalStatisticsRanges(getDefaultDatesForMonth(selectedMonth), selectedMonth, doctors));
+  const [loadedRangesKey, setLoadedRangesKey] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const statisticsReady = loadedRangesKey === rangesKey;
+  useEffect(() => {
+    let cancelled = false;
+    setLoadedRangesKey("");
+    setLoadError("");
+    db.loadStatisticsRanges("doctor", JSON.parse(rangesKey), loadAttempt > 0).then(() => {
+      if (!cancelled) setLoadedRangesKey(rangesKey);
+    }).catch(err => {
+      if (!cancelled) setLoadError(err.message || "班表資料載入失敗，請重試。");
+    });
+    return () => { cancelled = true; };
+  }, [rangesKey, loadAttempt]);
+
   const handlePrevMonth = () => {
     const [year, month] = selectedMonth.split('-').map(Number);
     let prevYear = year;
@@ -67,6 +91,7 @@ const DoctorStatisticsPage: React.FC<DoctorStatisticsPageProps> = ({ currentUser
 
   // Helper to handle input changes
   const handleChange = (doctorId: string, field: 'startDate' | 'endDate' | 'memo', value: string) => {
+    pendingCycleEdits.current.add(doctorId);
     setDoctors(prev => prev.map(d => {
       if (d.id === doctorId) {
         const currentCycles = d.personalCycles || {};
@@ -95,6 +120,7 @@ const DoctorStatisticsPage: React.FC<DoctorStatisticsPageProps> = ({ currentUser
     setError(null);
     try {
       await db.updateDoctor(doctor);
+      pendingCycleEdits.current.delete(doctor.id);
     } catch (err: any) {
       setError(`儲存失敗: ${err.message || '未知錯誤'}`);
     } finally {
@@ -198,6 +224,7 @@ const DoctorStatisticsPage: React.FC<DoctorStatisticsPageProps> = ({ currentUser
   }
 
   const handleExportExcel = async () => {
+    if (!statisticsReady) return;
     const ExcelJS = await loadExcelJS();
     const workbook = new ExcelJS.Workbook();
     const sheet = workbook.addWorksheet(`醫師工作統計_${selectedMonth}`);
@@ -364,12 +391,26 @@ const DoctorStatisticsPage: React.FC<DoctorStatisticsPageProps> = ({ currentUser
             {/* Export Button */}
             <button
               onClick={handleExportExcel}
+              disabled={!statisticsReady}
               className="flex items-center gap-2 px-3 py-2 bg-emerald-600 text-white text-sm font-bold rounded-xl hover:bg-emerald-700 active:scale-95 transition-all shadow-sm shadow-emerald-200"
               title="匯出 Excel"
             >
               <FileSpreadsheet size={16} /> 匯出 Excel
             </button>
           </div>
+
+          {!statisticsReady && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
+              {loadError || "正在補齊個人週期班表，完成後顯示上班天數。"}
+              {loadError && <button className="ml-3 underline" onClick={() => setLoadAttempt(n => n + 1)}>重新載入</button>}
+            </div>
+          )}
+          {!statisticsReady && (
+            <div className={loadError ? "p-4 bg-red-50 text-red-700 rounded-xl" : "p-4 bg-blue-50 text-blue-700 rounded-xl"}>
+              {loadError || "正在補齊個人週期班表，完成後顯示上班天數。"}
+              {loadError && <button className="ml-3 underline" onClick={() => setLoadAttempt(value => value + 1)}>重試</button>}
+            </div>
+          )}
 
           {error && (
             <div className="bg-red-50 text-red-600 p-4 rounded-xl flex items-start gap-3 border border-red-100">
@@ -479,17 +520,17 @@ const DoctorStatisticsPage: React.FC<DoctorStatisticsPageProps> = ({ currentUser
                           </td>
                           <td className="px-6 py-4 text-center">
                             <span className="inline-flex items-center justify-center min-w-[2.5rem] px-2 py-1 bg-emerald-50 text-emerald-700 text-xs font-bold rounded-lg border border-emerald-100">
-                              {actShifts.weekday}
+                              {statisticsReady ? actShifts.weekday : "—"}
                             </span>
                           </td>
                           <td className="px-6 py-4 text-center">
                             <span className="inline-flex items-center justify-center min-w-[2.5rem] px-2 py-1 bg-amber-50 text-amber-700 text-xs font-bold rounded-lg border border-amber-100">
-                              {actShifts.holiday}
+                              {statisticsReady ? actShifts.holiday : "—"}
                             </span>
                           </td>
                           <td className="px-6 py-4 text-center">
                             <span className="inline-flex items-center justify-center min-w-[2.5rem] px-2 py-1 bg-slate-100 text-slate-700 text-xs font-bold rounded-lg border border-slate-200">
-                              {actShifts.total}
+                              {statisticsReady ? actShifts.total : "—"}
                             </span>
                           </td>
                           {!isViewOnly && (
