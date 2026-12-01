@@ -1,3 +1,4 @@
+import { useTodayDate } from "../hooks/useTodayDate";
 import PreLeavePriorityEditor from "../components/leave/PreLeavePriorityEditor";
 import { isRadiographerPreLeave } from "../services/preLeavePriority";
 import React, { useState, useEffect, useRef } from "react";
@@ -263,6 +264,7 @@ const CalendarPicker: React.FC<CalendarPickerProps> = ({
 };
 
 const LeavePage: React.FC<LeavePageProps> = ({ currentUser }) => {
+  const todayStr = useTodayDate();
   const [leaves, setLeaves] = useState<LeaveRequest[]>(db.getLeaves());
   const [isModalOpen, setIsModalOpen] = useState(false);
   const users = db.getUsers();
@@ -1804,7 +1806,7 @@ const LeavePage: React.FC<LeavePageProps> = ({ currentUser }) => {
                     <option value="">請選擇...</option>
                     {swapCandidates.map((u) => (
                       <option key={u.id} value={u.id}>
-                        {u.name} ({u.groupId}組)
+                        {u.name} ({db.getEffectiveGroupAndIndex(u, formData.startDate || todayStr).groupId}組)
                       </option>
                     ))}
                   </select>

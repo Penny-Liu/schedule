@@ -1,3 +1,4 @@
+import DatabaseBackupManagement from "../components/settings/DatabaseBackupManagement";
 import React, { useState, useMemo, useEffect } from "react";
 import { isDeveloperSandboxActive, SANDBOX_BLOCKED, sandboxFetch as fetch } from '../services/developerSandbox';
 import {
@@ -39,7 +40,6 @@ import {
   CalendarPlus,
   FileSpreadsheet,
   Download,
-  Upload,
   Tag,
 } from "lucide-react";
 import ConfirmModal from "../components/ConfirmModal";
@@ -225,33 +225,6 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser }) => {
     logFilterTargetPerson,
   ]);
 
-  // Template blocks state: [Block1, Block2, Block3]
-  const [templateBlocks, setTemplateBlocks] = useState<string[]>(["", "", ""]);
-
-  // Archive Date
-  const [archiveDate, setArchiveDate] = useState<string>(() => {
-    const d = new Date();
-    d.setFullYear(d.getFullYear() - 1);
-    return toLocalISOString(d); // Default to 1 year ago
-  });
-
-  // Helper to parse template into blocks
-  const parseTemplate = (text: string) => {
-    const split1 = text.split("遠群");
-    const b1 = split1[0] || "";
-    let b2 = "";
-    let b3 = "";
-    if (split1.length > 1) {
-      const rest = split1.slice(1).join("遠群"); // Content after first "遠群"
-      const split2 = rest.split("三線支援");
-      b2 = split2[0] || "";
-      if (split2.length > 1) {
-        b3 = split2.slice(1).join("三線支援"); // Content after "三線支援"
-      }
-    }
-    return [b1, b2, b3];
-  };
-
   useEffect(() => {
     const loadData = () => {
       setStations(db.getStations());
@@ -265,11 +238,6 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser }) => {
       setHmTimes(db.getHealthMgmtTimes(hmLocation));
       setHmLeaveTypes(db.getHealthMgmtLeaveTypes());
       setHmCycles(db.getHealthMgmtCycles());
-
-      const currentTemplate = db.settings.lineCopyTemplate || "";
-      if (currentTemplate) {
-        setTemplateBlocks(parseTemplate(currentTemplate));
-      }
     };
 
     const unsubscribe = db.subscribe(loadData);
@@ -285,12 +253,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser }) => {
       | "cycle"
       | "holiday"
       | "anchor"
-      | "purge_data"
-      | "batch_generate"
-      | "db_cleanup"
-      | "force_clear_month"
-      | "import"
-      | "reset_template";
+      | "batch_generate";
     id: string;
     title: string;
     message: string;
@@ -641,101 +604,10 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser }) => {
       const dates: Holiday[] = confirmState.payload || [];
       dates.forEach((h) => db.addHoliday(h));
       setHolidays(db.getHolidays());
-    } else if (confirmState.type === "purge_data") {
-      try {
-        const result = await db.purgeOldData(archiveDate);
-        alert(
-          `清除完成！\n已移除：\n排班: ${result.shifts}\n醫師排班: ${result.doctorShifts}\n假單: ${result.leaves}`,
-        );
-      } catch (e: any) {
-        alert("清除失敗: " + e.message);
-      }
-    } else if (confirmState.type === "db_cleanup") {
-      try {
-        const count = await db.cleanupDuplicateShifts();
-        alert(`清理完成！共移除了 ${count} 筆重複資料。`);
-      } catch (e) {
-        alert("清理失敗，請查看 Console");
-      }
-    } else if (confirmState.type === "force_clear_month") {
-      try {
-        await db.forceClearMonth(confirmState.id);
-        alert(`${confirmState.id} 資料已強制清空。請重新進行排班。`);
-      } catch (e) {
-        alert("清除失敗，請查看 Console");
-      }
-    } else if (confirmState.type === "reset_template") {
-      const defaultTemplate = confirmState.payload;
-      setTemplateBlocks(parseTemplate(defaultTemplate));
-      db.settings.lineCopyTemplate = defaultTemplate;
-      db.saveSettings();
     }
     setConfirmState(null);
   };
 
-  // Data Archive Handlers
-  const handleExportData = async () => {
-    if (!archiveDate) return;
-    try {
-      const result = await db.archiveData(archiveDate);
-      const jsonString = JSON.stringify(result, null, 2);
-      const blob = new Blob([jsonString], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `schedule_archive_${archiveDate}.json`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      URL.revokeObjectURL(url);
-    } catch (e: any) {
-      alert("匯出失敗: " + e.message);
-    }
-  };
-
-  const handlePurgeData = () => {
-    if (!archiveDate) return;
-    setConfirmState({
-      type: "purge_data",
-      id: archiveDate,
-      title: "⚠️ 清除歷史資料",
-      message: `確定要清除 ${archiveDate} 之前的所有資料嗎？\n\n這些資料將永久刪除無法復原！請確認已下載備份。`,
-    });
-  };
-
-  const handleImportBackup = () => {
-    const input = document.createElement("input");
-    input.type = "file";
-    input.accept = ".json";
-    input.onchange = async (e: any) => {
-      const file = e.target.files[0];
-      if (!file) return;
-
-      if (
-        !confirm(
-          `確定要匯入 ${file.name} 嗎？\n這將會覆寫現有相同 ID 的資料。建議先備份目前資料。`,
-        )
-      )
-        return;
-
-      const reader = new FileReader();
-      reader.onload = async (ev) => {
-        try {
-          const json = JSON.parse(ev.target?.result as string);
-          const result = await db.importData(json);
-          alert(
-            `匯入成功！\n\n已更新/新增：\n排班: ${result.shifts}\n醫師排班: ${result.doctorShifts}\n假單: ${result.leaves}`,
-          );
-        } catch (err: any) {
-          alert("匯入失敗: " + err.message);
-        }
-      };
-      reader.readAsText(file);
-    };
-    input.click();
-  };
-
-  // Password Handler
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     if (passwordData.new !== passwordData.confirm) {
@@ -1301,314 +1173,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser }) => {
                   </div>
                 )}
 
-                {/* Database Maintenance Tool (Available to Supervisor/Admin) */}
-                <div className="bg-white rounded-xl shadow-[0_2px_12px_rgba(0,0,0,0.03)] border border-gray-100 overflow-hidden flex flex-col h-fit">
-                  <div className="px-6 py-4 border-b border-gray-100 bg-orange-50/50">
-                    <h3 className="font-bold text-gray-800 flex items-center gap-2">
-                      <AlertCircle size={16} className="text-orange-500" />
-                      資料庫維護 (異常修復)
-                    </h3>
-                  </div>
-                  <div className="p-6">
-                    <p className="text-sm text-gray-600 mb-4">
-                      若發生「排班儲存後跳回未指派」或「資料無法寫入」狀況，可能是因為舊系統產生了重複資料。
-                      請點擊下方按鈕進行資料庫清理。
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setConfirmState({
-                          type: "db_cleanup",
-                          id: "",
-                          title: "掃描並修復重複資料",
-                          message:
-                            "確定要執行資料庫清理嗎？這將揃描所有排班並移除重複的無效資料。",
-                        });
-                      }}
-                      className="w-full bg-orange-500 hover:bg-orange-600 text-white font-bold py-2.5 rounded-lg transition-colors text-sm flex justify-center items-center gap-2 shadow-sm shadow-orange-200"
-                    >
-                      <RefreshCw size={16} /> 掃描並修復重複資料
-                    </button>
-
-                    <div className="mt-6 pt-6 border-t border-gray-100">
-                      <h4 className="font-bold text-red-600 text-sm mb-2 flex items-center gap-1">
-                        <Trash2 size={14} /> 強制清除特定月份資料 (核彈選項)
-                      </h4>
-                      <p className="text-xs text-gray-500 mb-3">
-                        如果上述掃描無效 (顯示 0
-                        筆)，且該月份仍然無法寫入/一直跳回未指派，請使用此功能。
-                        <br />
-                        <span className="font-bold text-red-500">
-                          警告：這將刪除該月份「所有」排班紀錄，請謹慎使用。
-                        </span>
-                      </p>
-                      <div className="flex gap-2">
-                        <input
-                          type="month"
-                          id="forceCleanMonth"
-                          className="border border-gray-300 rounded-lg px-2 text-sm"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const monthInput = document.getElementById(
-                              "forceCleanMonth",
-                            ) as HTMLInputElement;
-                            const yearMonth = monthInput.value;
-                            if (!yearMonth) {
-                              alert("請先選擇要清除的月份");
-                              return;
-                            }
-                            setConfirmState({
-                              type: "force_clear_month",
-                              id: yearMonth,
-                              title: `❗️ 強制清除 ${yearMonth} 全部排班`,
-                              message: `【嚴重警告】您即將刪除 ${yearMonth} 的「所有」排班資料。\n\n這將無法復原！是否確定繼續？`,
-                            });
-                          }}
-                          className="bg-red-100 hover:bg-red-200 text-red-700 font-bold px-4 py-2 rounded-lg text-sm transition-colors border border-red-200"
-                        >
-                          強制重置該月
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Database Storage Management (Archive & Cleanup) */}
-                <div className="bg-white rounded-xl shadow-[0_2px_12px_rgba(0,0,0,0.03)] border border-gray-100 overflow-hidden flex flex-col h-fit mt-6">
-                  <div className="px-6 py-4 border-b border-gray-100 bg-slate-50/50">
-                    <h3 className="font-bold text-gray-800 flex items-center gap-2">
-                      <FileSpreadsheet size={16} className="text-slate-500" />
-                      資料庫容量管理 (封存與清理)
-                    </h3>
-                  </div>
-                  <div className="p-6">
-                    <p className="text-sm text-gray-600 mb-4">
-                      為了避免資料庫空間不足，建議定期將過期資料下載備份，並從資料庫中移除。
-                    </p>
-
-                    <div className="p-4 bg-slate-50 rounded-lg border border-slate-100 mb-4">
-                      <label className="text-xs font-bold text-gray-500 mb-2 block">
-                        過期基準日 (清除此日期之前的資料)
-                      </label>
-                      <input
-                        type="date"
-                        value={archiveDate}
-                        onChange={(e) => setArchiveDate(e.target.value)}
-                        className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm mb-4"
-                      />
-
-                      <div className="flex gap-4">
-                        <button
-                          type="button"
-                          onClick={handleExportData}
-                          className="flex-1 bg-white border border-gray-300 hover:bg-gray-50 text-gray-700 font-bold py-2.5 rounded-lg transition-colors text-sm flex justify-center items-center gap-2 shadow-sm"
-                        >
-                          <Download size={16} /> 下載備份 (JSON)
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={handleImportBackup}
-                          className="flex-1 bg-white border border-gray-300 hover:bg-emerald-50 text-emerald-700 font-bold py-2.5 rounded-lg transition-colors text-sm flex justify-center items-center gap-2 shadow-sm border-emerald-200"
-                        >
-                          <Upload size={16} /> 匯入備份
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={handlePurgeData}
-                          className="flex-1 bg-red-600 hover:bg-red-700 text-white font-bold py-2.5 rounded-lg transition-colors text-sm flex justify-center items-center gap-2 shadow-sm shadow-red-200"
-                        >
-                          <Trash2 size={16} /> 清除舊資料
-                        </button>
-                      </div>
-
-                      <p className="text-xs text-center text-gray-400 mt-2">
-                        ※ 請務必先下載備份，再執行清除。
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Line Copy Template Settings */}
-                <div className="bg-white rounded-xl shadow-[0_2px_12px_rgba(0,0,0,0.03)] border border-gray-100 overflow-hidden flex flex-col h-fit">
-                  <div className="px-6 py-4 border-b border-gray-100 bg-gray-50/50">
-                    <h3 className="font-bold text-gray-800 flex items-center gap-2">
-                      <Clock size={16} className="text-gray-400" />
-                      Line 複製格式設定 (系統管理員專用)
-                    </h3>
-                  </div>
-                  <div className="p-6">
-                    <p className="text-sm text-gray-500 mb-2">
-                      您可以自訂「複製文字」的內容格式。請使用下方的變數代碼進行排版，系統會自動帶入當日資料。
-                    </p>
-                    <div className="space-y-4 mb-4">
-                      {/* Block 1 */}
-                      <div>
-                        <label className="text-xs font-bold text-gray-500 mb-1 block">
-                          區塊 1 (北投/影像醫師)
-                        </label>
-                        <textarea
-                          className="w-full h-48 p-3 border border-gray-200 rounded-lg text-sm font-mono focus:ring-2 focus:ring-teal-500 outline-none resize-y"
-                          value={templateBlocks[0]}
-                          onChange={(e) => {
-                            const newBlocks = [...templateBlocks];
-                            newBlocks[0] = e.target.value;
-                            setTemplateBlocks(newBlocks);
-                          }}
-                          placeholder="請輸入格式範本..."
-                        />
-                      </div>
-
-                      {/* Separator 1 */}
-                      <div className="flex items-center gap-4">
-                        <div className="h-px bg-gray-200 flex-1"></div>
-                        <span className="text-xs font-bold text-teal-600 bg-teal-50 px-3 py-1 rounded-full border border-teal-100">
-                          系統分隔線：遠群
-                        </span>
-                        <div className="h-px bg-gray-200 flex-1"></div>
-                      </div>
-
-                      {/* Block 2 */}
-                      <div>
-                        <label className="text-xs font-bold text-gray-500 mb-1 block">
-                          區塊 2 (遠群/大直)
-                        </label>
-                        <textarea
-                          className="w-full h-40 p-3 border border-gray-200 rounded-lg text-sm font-mono focus:ring-2 focus:ring-teal-500 outline-none resize-y"
-                          value={templateBlocks[1]}
-                          onChange={(e) => {
-                            const newBlocks = [...templateBlocks];
-                            newBlocks[1] = e.target.value;
-                            setTemplateBlocks(newBlocks);
-                          }}
-                        />
-                      </div>
-
-                      {/* Separator 2 */}
-                      <div className="flex items-center gap-4">
-                        <div className="h-px bg-gray-200 flex-1"></div>
-                        <span className="text-xs font-bold text-teal-600 bg-teal-50 px-3 py-1 rounded-full border border-teal-100">
-                          系統分隔線：三線支援
-                        </span>
-                        <div className="h-px bg-gray-200 flex-1"></div>
-                      </div>
-
-                      {/* Block 3 */}
-                      <div>
-                        <label className="text-xs font-bold text-gray-500 mb-1 block">
-                          區塊 3 (其它)
-                        </label>
-                        <textarea
-                          className="w-full h-24 p-3 border border-gray-200 rounded-lg text-sm font-mono focus:ring-2 focus:ring-teal-500 outline-none resize-y"
-                          value={templateBlocks[2]}
-                          onChange={(e) => {
-                            const newBlocks = [...templateBlocks];
-                            newBlocks[2] = e.target.value;
-                            setTemplateBlocks(newBlocks);
-                          }}
-                        />
-                      </div>
-                    </div>
-
-                    <div className="flex gap-2 mb-4">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          // Join blocks with forced delimiters
-                          const finalTemplate = `${templateBlocks[0]}遠群${templateBlocks[1]}三線支援${templateBlocks[2]}`;
-                          db.settings.lineCopyTemplate = finalTemplate;
-                          db.saveSettings();
-                          alert("格式已儲存！");
-                        }}
-                        className="bg-teal-600 hover:bg-teal-700 text-white px-4 py-2 rounded-lg text-sm font-bold flex items-center gap-2"
-                      >
-                        <Save size={16} /> 儲存設定
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const defaultTemplate = `{{date}}
-{{imaging_doctors}}
-
-放射師人力
-北投：{{beitou_count}} (客戶：{{beitou_clients}}  CTA：{{beitou_cta}})
-場控：{{floor_control}}
-MR : {{mr}}
-US：{{us}}
-CT: {{ct}}
-BMD :{{bmd}}
-{{support_section}}{{learning_section}}
-
-遠群（{{remote_group_header}}）
-{{remote_doctors_detail}}
-遠：{{remote_radiographers}}
-
-大直：{{dazhi_count}} （健檢 {{dazhi_clients}} 代謝 {{dazhi_metabolism_clients}} ）
-{{dazhi_radiographers}}
-
-三線支援：{{third_line_support}}`;
-                          setConfirmState({
-                            type: "reset_template",
-                            id: "",
-                            title: "回復預設格式",
-                            message:
-                              "確定要回復成系統預設格式嗎？您的修改將會遺失。",
-                            payload: defaultTemplate,
-                          });
-                        }}
-                        className="bg-gray-100 hover:bg-gray-200 text-gray-600 px-4 py-2 rounded-lg text-sm font-bold"
-                      >
-                        回復預設值
-                      </button>
-                    </div>
-
-                    <div className="bg-slate-50 p-4 rounded-lg border border-slate-200">
-                      <h4 className="text-xs font-bold text-slate-500 mb-2">
-                        可用變數代碼 (點擊複製)
-                      </h4>
-                      <div className="flex flex-wrap gap-2 text-xs font-mono text-slate-700">
-                        {[
-                          "{{date}}",
-                          "{{imaging_doctors}}",
-                          "{{beitou_count}}",
-                          "{{beitou_clients}}",
-                          "{{beitou_cta}}",
-                          "{{floor_control}}",
-                          "{{mr}}",
-                          "{{us}}",
-                          "{{ct}}",
-                          "{{bmd}}",
-                          "{{support}}",
-                          "{{support_section}}",
-                          "{{learning_section}}",
-                          "{{remote_group_header}}",
-                          "{{remote_doctors_detail}}",
-                          "{{remote_radiographers}}",
-                          "{{dazhi_count}}",
-                          "{{dazhi_clients}}",
-                          "{{dazhi_metabolism_clients}}",
-                          "{{dazhi_radiographers}}",
-                          "{{third_line_support}}",
-                        ].map((v) => (
-                          <button
-                            key={v}
-                            type="button"
-                            onClick={() => {
-                              navigator.clipboard.writeText(v);
-                              alert(`已複製 ${v}`);
-                            }}
-                            className="bg-white border border-slate-300 px-2 py-1 rounded-lg hover:bg-slate-100 transition"
-                          >
-                            {v}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                </div>
+                {isSystemAdmin && <DatabaseBackupManagement />}
               </>
             )}
           </>
