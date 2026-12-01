@@ -1,3 +1,4 @@
+import { useTodayDate } from "../hooks/useTodayDate";
 import StaffPermissionCopy from "../components/staff/StaffPermissionCopy";
 import { matchesStaffDirectory } from "../services/staffDirectory";
 import React, { useState } from "react";
@@ -58,6 +59,7 @@ interface StaffPageProps {
 
 const StaffPage: React.FC<StaffPageProps> = ({ currentUser }) => {
   const [users, setUsers] = useState<User[]>(db.getUsers());
+  const todayStr = useTodayDate();
 
   React.useEffect(() => {
     const loadData = () => {
@@ -936,7 +938,7 @@ const StaffPage: React.FC<StaffPageProps> = ({ currentUser }) => {
                     formData.role === UserRole.SYSTEM_ADMIN) && (
                     <div>
                       <label className="text-xs font-semibold text-gray-500 mb-1 block">
-                        組別
+                        {formData.groupHistory.length ? "原始組別（換組前）" : "組別"}
                       </label>
                       <select
                         value={formData.groupId}
@@ -1580,7 +1582,7 @@ const StaffPage: React.FC<StaffPageProps> = ({ currentUser }) => {
             .map((user) => {
               const isEditingThisUser = editingId === user.id;
               const employmentPause = getEmploymentPause(user);
-              const todayStr = toLocalISOString(new Date());
+              const effectiveGroup = db.getEffectiveGroupAndIndex(user, todayStr);
               const isCurrentlyPaused =
                 !!employmentPause &&
                 todayStr >= employmentPause.startDate &&
@@ -1680,8 +1682,8 @@ const StaffPage: React.FC<StaffPageProps> = ({ currentUser }) => {
                                             : "放射師同仁"}
                           </span>
                           {user.role !== UserRole.SYSTEM_ADMIN && (
-                            <span className="text-[10px] px-2 py-0.5 rounded font-bold border bg-orange-50 text-orange-700 border-orange-100 flex items-center gap-1">
-                              {user.groupId} 組
+                            <span aria-label="目前組別" className="text-[10px] px-2 py-0.5 rounded font-bold border bg-orange-50 text-orange-700 border-orange-100 flex items-center gap-1">
+                              {effectiveGroup.groupId} 組
                             </span>
                           )}
 
