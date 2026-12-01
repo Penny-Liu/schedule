@@ -1,3 +1,4 @@
+import { getPersonalStatisticsRanges } from "../services/statisticsCoverage";
 import React, { useState, useMemo, useEffect, useRef } from "react";
 import { db } from "../services/store";
 import {
@@ -474,9 +475,6 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
 
   const [currentDate, setCurrentDate] = useState(new Date());
 
-  useEffect(() => {
-    db.loadDataForMonth(currentDate.getFullYear(), currentDate.getMonth() + 1);
-  }, [currentDate]);
   const dateInputRef = useRef<HTMLInputElement>(null);
 
   const handleDateChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -535,6 +533,35 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
     return db.subscribe(refreshDoctors);
   }, []);
   const [shifts, setShifts] = useState(db.getDoctorShifts());
+  const periodRangesKey = JSON.stringify(getPersonalStatisticsRanges({
+    startDate: `${currentYearMonth}-01`,
+    endDate: `${currentYearMonth}-${new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, 0).getDate()}`,
+  }, currentYearMonth, doctors));
+  const periodKey = `${currentYearMonth}:${periodRangesKey}`;
+  const [loadedPeriodKey, setLoadedPeriodKey] = useState("");
+  const [periodLoadError, setPeriodLoadError] = useState("");
+  const [periodLoadAttempt, setPeriodLoadAttempt] = useState(0);
+  const periodReady = loadedPeriodKey === periodKey;
+  useEffect(() => {
+    let cancelled = false;
+    setLoadedPeriodKey("");
+    setPeriodLoadError("");
+    const [year, month] = currentYearMonth.split("-").map(Number);
+    const load = async () => {
+      await db.loadDataForMonth(year, month, { requireComplete: true });
+      if (cancelled) return;
+      await db.loadStatisticsRanges("doctor", JSON.parse(periodRangesKey), periodLoadAttempt > 0);
+      if (!cancelled) {
+        setShifts(db.getDoctorShifts());
+        setLoadedPeriodKey(periodKey);
+      }
+    };
+    load().catch(error => {
+      if (!cancelled) setPeriodLoadError(error.message || "班表載入失敗，請重試。");
+    });
+    return () => { cancelled = true; };
+  }, [currentYearMonth, periodRangesKey, periodLoadAttempt]);
+
   const [staffShifts, setStaffShifts] = useState(db.shifts); // New: For Radiologist Total Count
   // Fetch all users for name resolution (radiographers)
   const [users, setUsers] = useState<any[]>(db.getUsers());
@@ -892,18 +919,9 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
 
     const unsubscribe = db.subscribe(handleDataChange);
 
-    // Ensure data is loaded
-    Promise.all([
-      db.initializeAuthData(),
-      db.currentUser
-        ? db.initializeDataForUser(db.currentUser)
-        : Promise.resolve(),
-    ]).then(() => {
-      setDoctors(db.getDoctors().filter((d) => d.isActive !== false));
-      setShifts(db.getDoctorShifts());
-      setStaffShifts(db.shifts);
-      setHolidays(db.getHolidays());
-    });
+    // Login initializes module data. Reinitializing on every month change
+    // replaces historical rows with the startup window and invalidates counts.
+    handleDataChange();
 
     return () => unsubscribe();
   }, [currentYearMonth]);
@@ -3353,6 +3371,12 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
 
   return (
     <div className="flex flex-col h-full bg-slate-50">
+      {!periodReady && (
+        <div role="status" className={periodLoadError ? "px-4 py-2 bg-red-50 text-red-700" : "px-4 py-2 bg-blue-50 text-blue-700"}>
+          {periodLoadError || "正在載入班表與個人週期資料…"}
+          {periodLoadError && <button className="ml-3 underline" onClick={() => setPeriodLoadAttempt(value => value + 1)}>重試</button>}
+        </div>
+      )}
       {isSimulationMode && (
         <div className="bg-amber-100 border-b border-amber-200 px-4 py-2 flex items-center justify-between shadow-sm sticky top-0 z-50 animate-in fade-in slide-in-from-top-4 duration-300">
           <div className="flex items-center gap-2 text-amber-800">
@@ -3940,7 +3964,7 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
                               return (
                                 <span className="text-[10px] text-slate-400 font-normal leading-tight">
                                   {fmtDate(activeCycle.startDate)}~
-                                  {fmtDate(activeCycle.endDate)} · {cycleShifts}
+                                  {fmtDate(activeCycle.endDate)} · {periodReady ? cycleShifts : "—"}
                                   天
                                 </span>
                               );
@@ -3955,7 +3979,7 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
                             ).length;
                             return (
                               <span className="text-[10px] text-slate-400 font-normal">
-                                {monthCount} 天
+                                {periodReady ? monthCount : "—"} 天
                               </span>
                             );
                           })()}
