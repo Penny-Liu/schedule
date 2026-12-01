@@ -824,10 +824,11 @@ class Store {
     }
     this.statisticsSession++;
     this.statisticsCoverage.clear();
+    this.loadedMonths.clear();
     console.log(`[Store] Loading module data for user ${user.name}...`);
     const now = new Date();
     const { startDate, endDate, startMonth, endMonth } = this.getWindowDates(now);
-    this.loadedMonths.add(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`);
+
 
     const perms = user.permissions || [];
     const role = user.role;
@@ -2153,6 +2154,7 @@ class Store {
   logout() {
     this.statisticsSession++;
     this.statisticsCoverage.clear();
+    this.loadedMonths.clear();
     this.currentUser = null;
   }
 
