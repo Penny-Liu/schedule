@@ -1,3 +1,4 @@
+import { mergeStatisticsRanges, missingStatisticsRanges, type StatisticsRange } from "./statisticsCoverage";
 import { validatePreLeavePriority } from "./preLeavePriority";
 import {
   buildDutyTaskExchangeUpdates,
@@ -360,7 +361,7 @@ class Store {
   // Helper: Fetch data by date range
   private async fetchShiftsByRange(startDate: string, endDate: string, filter?: (q: any) => any) {
     return this.fetchPaginated("shifts", (q) => {
-      let query = q.gte("date", startDate).lte("date", endDate);
+      let query = q.gte("date", startDate).lte("date", endDate).order("id");
       if (filter) query = filter(query);
       return query;
     });
@@ -368,14 +369,14 @@ class Store {
 
   private async fetchHealthMgmtShiftsByRange(startDate: string, endDate: string, filter?: (q: any) => any) {
     return this.fetchPaginated("health_mgmt_shifts", (q) => {
-      let query = q.gte("date", startDate).lte("date", endDate);
+      let query = q.gte("date", startDate).lte("date", endDate).order("id");
       if (filter) query = filter(query);
       return query;
     });
   }
 
   private async fetchDoctorShiftsByRange(startDate: string, endDate: string) {
-    return this.fetchPaginated("doctor_shifts", (q) => q.gte("date", startDate).lte("date", endDate));
+    return this.fetchPaginated("doctor_shifts", (q) => q.gte("date", startDate).lte("date", endDate).order("id"));
   }
   
   private async fetchAnesthesiaShiftsByRange(startDate: string, endDate: string) {
@@ -406,6 +407,72 @@ class Store {
       startMonth: `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, '0')}`,
       endMonth: `${end.getFullYear()}-${String(end.getMonth() + 1).padStart(2, '0')}`
     };
+  }
+
+  // Statistics have their own coverage: the schedule's rolling-window marker
+  // does not prove that all sources required by a personal cycle are loaded.
+  private statisticsCoverage = new Map<string, StatisticsRange[]>();
+  private statisticsLoadQueue: Promise<void> = Promise.resolve();
+  private statisticsSession = 0;
+
+  loadStatisticsRanges(kind: "radiographer" | "doctor", ranges: StatisticsRange[], force = false): Promise<void> {
+    if (isDeveloperSandboxActive()) return Promise.resolve();
+    const actor = this.currentUser;
+    const session = this.statisticsSession;
+    const identity = () => JSON.stringify([this.currentUser?.id, this.currentUser?.role,
+      [...(this.currentUser?.permissions || [])].sort(), this.currentUser?.isRadiographer]);
+    const scope = identity();
+    const key = `${session}:${scope}:${kind}`;
+    const run = this.statisticsLoadQueue.catch(() => {}).then(async () => {
+      const assertActor = () => {
+        if (!actor || session !== this.statisticsSession || identity() !== scope)
+          throw new Error("登入已變更，請重新載入統計。");
+      };
+      assertActor();
+      const privileged = [UserRole.SYSTEM_ADMIN, UserRole.SUPERVISOR, UserRole.SCHEDULER,
+        UserRole.FINANCE, UserRole.PHYSICIAN_ADMIN].includes(actor!.role);
+      const perms = actor!.permissions || [];
+      const allowed = kind === "doctor"
+        ? privileged || perms.includes(PERMISSIONS.VIEW_PHYSICIAN)
+        : privileged || actor!.isRadiographer || perms.includes(PERMISSIONS.VIEW_STATS) ||
+          perms.includes(PERMISSIONS.VIEW_DASHBOARD_STAFF) || perms.includes(PERMISSIONS.VIEW_DASHBOARD_STATION) ||
+          perms.includes(PERMISSIONS.VIEW_DASHBOARD_TODAY) || perms.includes(PERMISSIONS.VIEW_CLOUD_SCHEDULE);
+      if (!allowed) throw new Error("沒有讀取班表統計的權限。");
+      const covered = this.statisticsCoverage.get(key) || [];
+      const gaps = force ? mergeStatisticsRanges(ranges) : missingStatisticsRanges(ranges, covered);
+      // Invalidate forced ranges before reading, so a failed refresh cannot be reused.
+      if (force) this.statisticsCoverage.set(key, missingStatisticsRanges(covered, ranges));
+      for (const range of gaps) {
+        const { startDate, endDate } = range;
+        const inRange = (row: { date: string }) => row.date >= startDate && row.date <= endDate;
+        const requests = [this.fetchDoctorShiftsByRange(startDate, endDate)];
+        if (kind === "radiographer") requests.push(
+          this.fetchShiftsByRange(startDate, endDate),
+          this.fetchPaginated("leaves", q => q.gte("endDate", startDate).lte("startDate", endDate).order("id")),
+          this.fetchPaginated("cloud_schedule_entries", q => q.gte("date", startDate).lte("date", endDate).order("id")),
+        );
+        const results = await Promise.all(requests);
+        assertActor();
+        const failure = results.find(result => result.error);
+        if (failure) throw new Error(`班表資料未完整載入：${failure.error?.message || "請重試"}`);
+        const parse = (rows: any[]) => rows.map(row => { const mapped = { ...row }; this.mapFromDbFields(mapped); return mapped; });
+        const replace = <T extends { date: string }>(old: T[], rows: T[]) => [...old.filter(row => !inRange(row)), ...rows];
+        this.doctorShifts = replace(this.doctorShifts, parse(results[0].data));
+        if (kind === "radiographer") {
+          this.shifts = replace(this.shifts, parse(results[1].data));
+          const overlaps = (row: LeaveRequest) => row.endDate >= startDate && row.startDate <= endDate;
+          this.leaves = [...this.leaves.filter(row => !overlaps(row)), ...parse(results[2].data)];
+          this.cloudScheduleEntries = replace(this.cloudScheduleEntries, results[3].data.map((e: any) => ({
+            id: e.id, date: e.date, doctorId: e.doctor_id,
+            assistantIds: e.assistant_ids || [], proofreaderUserId: e.proofreader_user_id,
+          })));
+        }
+        this.statisticsCoverage.set(key, mergeStatisticsRanges([...(this.statisticsCoverage.get(key) || []), range]));
+        this.notifyListeners();
+      }
+    });
+    this.statisticsLoadQueue = run;
+    return run;
   }
 
   async loadDataForMonth(year: number, month: number, options?: { requireComplete?: boolean }) {
@@ -755,6 +822,8 @@ class Store {
       await supabase.removeChannel(this.subscription);
       this.subscription = null;
     }
+    this.statisticsSession++;
+    this.statisticsCoverage.clear();
     console.log(`[Store] Loading module data for user ${user.name}...`);
     const now = new Date();
     const { startDate, endDate, startMonth, endMonth } = this.getWindowDates(now);
@@ -2082,6 +2151,8 @@ class Store {
   }
 
   logout() {
+    this.statisticsSession++;
+    this.statisticsCoverage.clear();
     this.currentUser = null;
   }
 
@@ -4285,9 +4356,12 @@ class Store {
 
   async refreshDoctorShifts() {
     console.log("[Store] Refreshing Doctor Shifts...");
-    const { data } = await this.fetchDoctorShiftsByRange(this.getWindowDates(new Date()).startDate, this.getWindowDates(new Date()).endDate);
+    const { startDate, endDate } = this.getWindowDates(new Date());
+    const { data, error } = await this.fetchDoctorShiftsByRange(startDate, endDate);
+    if (error) throw new Error(`醫師班表更新失敗：${error.message}`);
     if (data) {
-      this.doctorShifts = data.map((s: any) => ({
+      const historical = this.doctorShifts.filter(shift => shift.date < startDate || shift.date > endDate);
+      this.doctorShifts = [...historical, ...data.map((s: any) => ({
         ...s,
         doctorId: s.doctor_id || s.doctorId,
         explanationTaskType: s.explanation_task_type || s.explanationTaskType,
@@ -4296,7 +4370,7 @@ class Store {
         location: s.location,
         task: s.task,
         scheduled_station: s.scheduled_station,
-      }));
+      }))];
       this.notifyListeners();
     }
   }
