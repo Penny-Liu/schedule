@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { RosterCycle } from "../types";
 import {
   getRadiographerCycleMonthKey,
+  getRadiographerDefaultCycleSelection,
+  getRadiographerCycleForMonth,
   getRadiographerDefaultDatesForMonth,
 } from "./radiographerCycleDates";
 
@@ -81,4 +83,27 @@ describe("radiographer personal cycle defaults", () => {
       startDate: "2027-12-01", endDate: "2027-12-31",
     });
   });
+});
+
+const november: RosterCycle = {id:"november",name:"2026/11",startDate:"2026-11-03",endDate:"2026-12-02"};
+const december: RosterCycle = {id:"december",name:"2026/12",startDate:"2026-12-03",endDate:"2026-12-31"};
+describe("initial statistics cycle selection",()=>{
+ it("keeps November selected through December 2, regardless of cycle ordering",()=>{
+  for(const cycles of [[december,november],[november,december]]){
+   expect(getRadiographerDefaultCycleSelection("2026-12-01",cycles)).toEqual({cycleId:"november",monthKey:"2026-11"});
+   expect(getRadiographerDefaultCycleSelection("2026-12-02",cycles)).toEqual({cycleId:"november",monthKey:"2026-11"});
+   expect(getRadiographerDefaultCycleSelection("2026-12-03",cycles)).toEqual({cycleId:"december",monthKey:"2026-12"});
+  }
+ });
+ it("uses the named second cycle on January 30 instead of January's calendar month",()=>{
+  const first={...january,name:"2027年第01週期"},second={...february,name:"2027年第02週期"};
+  expect(getRadiographerDefaultCycleSelection("2027-01-29",[second,first]).monthKey).toBe("2027-01");
+  const selected=getRadiographerDefaultCycleSelection("2027-01-30",[first,second]);
+  expect(selected).toEqual({cycleId:second.id,monthKey:"2027-02"});
+  expect(getRadiographerCycleForMonth(selected.monthKey,[first,second])).toEqual(second);
+ });
+ it("does not default to a stale or future cycle when today falls outside all configured ranges",()=>{
+  expect(getRadiographerDefaultCycleSelection("2027-05-01",[november,december])).toEqual({cycleId:"rolling",monthKey:"2027-05"});
+  expect(getRadiographerDefaultCycleSelection("2026-12-02",[])).toEqual({cycleId:"rolling",monthKey:"2026-12"});
+ });
 });
