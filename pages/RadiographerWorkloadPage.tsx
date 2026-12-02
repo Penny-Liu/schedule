@@ -1,3 +1,4 @@
+import { getAutomaticTeachingRemainder } from "../services/radiographerTeachingRemainder";
 import { getRadiographerCycleForMonth, getRadiographerCycleMonthKey, getRadiographerDefaultCycleSelection } from "../services/radiographerCycleDates";
 import React, { useState, useMemo, useEffect, useCallback } from "react";
 import {
@@ -639,7 +640,8 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
     const teachingAllocations: Record<string, Record<string, number>> = {};
     const learningDates: Record<string, Record<string, Set<string>>> = {};
     const teachingDates: Record<string, Record<string, Set<string>>> = {};
-    const preciselyAllocatedStudentDays = new Set<string>();
+    const manuallyAllocatedStudentDays = new Set<string>();
+    const manuallyAllocatedAmounts = new Map<string, number>();
     const manualMrAssignments = new Map<string, RadiographerTeachingAllocation[]>();
 
     const isLearningCat = (user: any, cat: string, shiftDate: string, station: string) => {
@@ -699,9 +701,11 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
       if (!studentDates.includes(allocation.date)) return;
 
       const category = getTeachingCategoryForField(allocation.workloadField);
-      preciselyAllocatedStudentDays.add(
+      manuallyAllocatedStudentDays.add(
         `${allocation.studentUserId}|${allocation.date}|${category}`,
       );
+      const fieldKey = `${allocation.studentUserId}|${allocation.date}|${allocation.workloadField}`;
+      manuallyAllocatedAmounts.set(fieldKey, (manuallyAllocatedAmounts.get(fieldKey) || 0) + allocation.amount);
       if (category === "MR") {
         const key = `${allocation.studentUserId}|${allocation.date}`;
         manualMrAssignments.set(key, [
@@ -754,14 +758,6 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
 
         studentShifts.forEach((shift) => {
           if (isStationCat(shift.station, cat) || (shift.learningStation && isStationCat(shift.learningStation, cat))) {
-            if (
-              cat !== "MR" &&
-              preciselyAllocatedStudentDays.has(
-                `${student.id}|${shift.date}|${cat}`,
-              )
-            ) {
-              return;
-            }
             if (processedDates.has(shift.date)) return;
             processedDates.add(shift.date);
 
@@ -883,28 +879,37 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
                 else if (cat === "MG") fields = ["mg"];
                 else if (cat === "BMD") fields = ["bmd"];
 
+                const getVal = (w: any, k: string) => {
+                  if (!w) return 0;
+                  return (
+                    w[k] ||
+                    w[
+                      k.replace(
+                        /[A-Z]/g,
+                        (letter: string) => `_${letter.toLowerCase()}`,
+                      )
+                    ] ||
+                    0
+                  );
+                };
+
+                const manuallyAssigned = (field: string) =>
+                  manuallyAllocatedAmounts.get(`${student.id}|${shift.date}|${field}`) || 0;
+                const hasManualForCategory = manuallyAllocatedStudentDays.has(`${student.id}|${shift.date}|${cat}`);
+
                 teachersOnSameDay.forEach((t) => {
                   if (!selectedDate || shift.date === selectedDate) {
+                    // A fully allocated category must not create a zero-credit
+                    // automatic teaching day on a different teacher.
+                    if (cat !== "MR" && hasManualForCategory && !fields.some(field =>
+                      getAutomaticTeachingRemainder(getVal(dData, field), manuallyAssigned(field), teachersOnSameDay.length) > 0,
+                    )) return;
                     if (!teachingDates[t.id]) teachingDates[t.id] = {};
                     if (!teachingDates[t.id][cat])
                       teachingDates[t.id][cat] = new Set();
                     teachingDates[t.id][cat].add(shift.date);
 
                     fields.forEach((field) => {
-                      const getVal = (w: any, k: string) => {
-                        if (!w) return 0;
-                        return (
-                          w[k] ||
-                          w[
-                            k.replace(
-                              /[A-Z]/g,
-                              (letter: string) => `_${letter.toLowerCase()}`,
-                            )
-                          ] ||
-                          0
-                        );
-                      };
-
                       const actualPoints = getVal(dData, field);
                       if (actualPoints > 0) {
                         if (
@@ -918,12 +923,12 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
                             field,
                             actualPoints,
                             weightPerTeacher,
-                            assignedVal: actualPoints * weightPerTeacher,
+                            assignedVal: getAutomaticTeachingRemainder(actualPoints, manuallyAssigned(field), teachersOnSameDay.length),
                           });
                         }
                         const assignedVal = cat === "MR"
                           ? getAutomaticMrTeachingAmount(field, actualPoints, mrAssignments, teachersOnSameDay.length)
-                          : actualPoints * weightPerTeacher;
+                          : getAutomaticTeachingRemainder(actualPoints, manuallyAssigned(field), teachersOnSameDay.length);
                         const teachingFieldKey = `${field}Teaching`;
 
                         if (!teachingAllocations[t.id])
