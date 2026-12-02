@@ -1,3 +1,4 @@
+import { getRadiographerCycleForMonth, getRadiographerCycleMonthKey, getRadiographerDefaultCycleSelection } from "../services/radiographerCycleDates";
 import React, { useState, useMemo, useEffect, useCallback } from "react";
 import {
   User,
@@ -32,7 +33,7 @@ import {
 } from "lucide-react";
 import { loadExcelJS } from "../services/exportLibraries";
 import { downloadExcelBuffer, finalizeExcelWorksheet, initializeExcelWorkbook, styleExcelTitle } from "../services/excelReportUtils";
-import { isUserOnEmploymentPause, generateUUID } from "../services/utils";
+import { isUserOnEmploymentPause, generateUUID, toLocalISOString } from "../services/utils";
 import { calculateAgeOnDate } from "../services/radiographerAge";
 import { fetchRadiographerBirthDates } from "../services/radiographerPrivateProfile";
 import { DailyDetailsModal } from "../components/dashboard/DailyDetailsModal";
@@ -232,10 +233,9 @@ interface RadiographerWorkloadPageProps {
 const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
   currentUser,
 }) => {
-  const [currentMonth, setCurrentMonth] = useState<string>(() => {
-    const today = new Date();
-    return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}`;
-  });
+  const [currentMonth, setCurrentMonth] = useState<string>(() =>
+    getRadiographerDefaultCycleSelection(toLocalISOString(new Date()), db.getCycles()).monthKey,
+  );
 
   useEffect(() => {
     const [y, m] = currentMonth.split("-").map(Number);
@@ -506,11 +506,7 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
     const [year, month] = currentMonth.split("-").map(Number);
 
     // 根據 currentMonth 找出真正的「排班週期」範圍，而不是死板的整個月
-    const cycleName1 = `${year}/${String(month).padStart(2, "0")}`;
-    const cycleName2 = `${year}/${month}`;
-    const targetCycle = cycles.find(
-      (c) => c.name === cycleName1 || c.name === cycleName2,
-    );
+    const targetCycle = getRadiographerCycleForMonth(currentMonth, cycles);
 
     let firstDay = `${currentMonth}-01`;
     let lastDay = `${currentMonth}-${String(new Date(year, month, 0).getDate()).padStart(2, "0")}`;
@@ -3297,18 +3293,15 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
                 onChange={(e) => setCurrentMonth(e.target.value)}
                 className="text-sm border border-slate-200 rounded-lg px-2 py-1.5 outline-none focus:ring-2 focus:ring-emerald-500 font-bold text-slate-700 bg-white"
               >
+                {!cycles.some(c => getRadiographerCycleMonthKey(c) === currentMonth) && (
+                  <option value={currentMonth}>自訂月份 ({currentMonth})</option>
+                )}
                 {cycles.map((c) => {
-                  const [y, m] = c.name.split("/");
-                  if (!y || !m)
-                    return (
-                      <option key={c.id} value={c.name}>
-                        {c.name}
-                      </option>
-                    );
-                  const val = `${y}-${String(m).padStart(2, "0")}`;
+                  const val = getRadiographerCycleMonthKey(c);
+                  const month = Number(val.slice(5));
                   return (
                     <option key={c.id} value={val}>
-                      第 {m} 週期 ({c.name})
+                      {c.name.includes("/") ? `第 ${month} 週期 (${c.name})` : c.name}
                     </option>
                   );
                 })}

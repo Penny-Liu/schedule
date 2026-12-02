@@ -51,7 +51,7 @@ import {
 } from "lucide-react";
 import { loadExcelJS } from "../services/exportLibraries";
 import { getEmploymentPause, isUserOnEmploymentPause, toLocalISOString } from "../services/utils";
-import { getRadiographerCycleMonthKey, getRadiographerDefaultDatesForMonth } from "../services/radiographerCycleDates";
+import { getRadiographerCycleMonthKey, getRadiographerDefaultDatesForMonth, getRadiographerDefaultCycleSelection } from "../services/radiographerCycleDates";
 import { getPersonalStatisticsRanges } from "../services/statisticsCoverage";
 import ExamDurationAnalysis from "../components/dashboard/ExamDurationAnalysis";
 import RadiographerWorkloadPage from "../pages/RadiographerWorkloadPage";
@@ -118,22 +118,16 @@ const StatisticsPage: React.FC<StatisticsPageProps> = ({ currentUser }) => {
   const getDefaultDatesForMonth = (yearMonth: string) =>
     getRadiographerDefaultDatesForMonth(yearMonth, cycles);
 
-  // Default to the current cycle (based on today) if found, otherwise first cycle (latest), otherwise 'rolling'
-  const [selectedCycleId, setSelectedCycleId] = useState<string>(() => {
-    const today = toLocalISOString(new Date());
-    const activeCycle = cycles.find(
-      (c) => today >= c.startDate && today <= c.endDate,
-    );
-    if (activeCycle) return activeCycle.id;
-    return cycles.length > 0 ? cycles[0].id : "rolling";
-  });
+  // Default to the active reporting cycle, even when it ends next month.
+  const [selectedCycleId, setSelectedCycleId] = useState<string>(() =>
+    getRadiographerDefaultCycleSelection(toLocalISOString(new Date()), cycles).cycleId,
+  );
   const [currentDate, setCurrentDate] = useState(new Date());
 
   // Personal Cycle Tab state
-  const [selectedMonth, setSelectedMonth] = useState<string>(() => {
-    const today = new Date();
-    return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}`;
-  });
+  const [selectedMonth, setSelectedMonth] = useState<string>(() =>
+    getRadiographerDefaultCycleSelection(toLocalISOString(new Date()), cycles).monthKey,
+  );
   const [radiographers, setRadiographers] = useState<User[]>([]);
   const pendingCycleEdits = useRef(new Set<string>());
   const [loadedStatisticsMonths, setLoadedStatisticsMonths] = useState("");
