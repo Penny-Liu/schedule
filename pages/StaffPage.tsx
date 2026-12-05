@@ -739,6 +739,11 @@ const StaffPage: React.FC<StaffPageProps> = ({ currentUser }) => {
                       }
                       className="w-full rounded-lg border border-cyan-200 bg-white px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-cyan-500"
                     />
+                    <label htmlFor="radiographerHireDate" className="mb-1 mt-3 block text-xs font-bold text-cyan-800">到職日期（年資計算）</label>
+                    <input id="radiographerHireDate" type="date" value={formData.hireDate}
+                      onChange={e => setFormData({ ...formData, hireDate: e.target.value })}
+                      className="w-full rounded-lg border border-cyan-200 bg-white px-3 py-2 text-sm" />
+                    <p className="mt-1 text-[11px] text-cyan-700">月報年資以報表截止日計算；此日期前不排班。與帳號狀態中的到職日期共用。</p>
                     <p className="mt-1.5 text-[11px] text-cyan-700">
                       此資料獨立加密傳輸並受權限控管；月報只帶入年紀，不匯出出生年月日。
                     </p>
