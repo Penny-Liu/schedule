@@ -1,18 +1,31 @@
 import type { Worksheet } from 'exceljs';
 
 /** Completed calendar months; an end-of-month anniversary uses that month's last day. */
-export function formatTenureOnDate(hireDate: string | undefined, referenceDate: string): string {
+export function tenureMonthsOnDate(hireDate: string | undefined, referenceDate: string): number | null {
   const parse = (s: string | undefined) => {
     if (!s || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
     const d = new Date(`${s}T00:00:00Z`);
     return Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== s ? null : d;
   };
   const hire = parse(hireDate), end = parse(referenceDate);
-  if (!hire || !end || hire > end) return '';
+  if (!hire || !end || hire > end) return null;
   let months = (end.getUTCFullYear() - hire.getUTCFullYear()) * 12 + end.getUTCMonth() - hire.getUTCMonth();
   const lastDay = new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth() + 1, 0)).getUTCDate();
   if (end.getUTCDate() < Math.min(hire.getUTCDate(), lastDay)) months--;
-  return `${Math.floor(months / 12)}年${months % 12}個月`;
+  return months;
+}
+
+export function formatTenureOnDate(hireDate: string | undefined, referenceDate: string): string {
+  const months = tenureMonthsOnDate(hireDate, referenceDate);
+  return months === null ? '' : `${(months / 12).toFixed(1)}年`;
+}
+
+/** Whole completed years descending, then workload descending; unknown tenure last. */
+export function compareTenureWorkload(aMonths: number | null, bMonths: number | null, aPoints: number, bPoints: number): number {
+  if (aMonths === null && bMonths !== null) return 1;
+  if (bMonths === null && aMonths !== null) return -1;
+  const years = Math.floor((bMonths ?? 0) / 12) - Math.floor((aMonths ?? 0) / 12);
+  return years || bPoints - aPoints;
 }
 
 /** Insert after age, explicitly rebuilding merges because ExcelJS splice does not move merges reliably. */

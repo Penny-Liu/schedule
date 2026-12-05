@@ -1,3 +1,5 @@
+import MonthlyReportOrder from "../components/workload/MonthlyReportOrder";
+import { applyMonthlyOrder, applyMonthlyClassOrder, readMonthlyOrder } from "../services/monthlyReportOrder";
 import { getAutomaticTeachingRemainder } from "../services/radiographerTeachingRemainder";
 import { getRadiographerCycleForMonth, getRadiographerCycleMonthKey, getRadiographerDefaultCycleSelection } from "../services/radiographerCycleDates";
 import React, { useState, useMemo, useEffect, useCallback } from "react";
@@ -35,7 +37,7 @@ import {
 import { loadExcelJS } from "../services/exportLibraries";
 import { downloadExcelBuffer, finalizeExcelWorksheet, initializeExcelWorkbook, styleExcelTitle } from "../services/excelReportUtils";
 import { isUserOnEmploymentPause, generateUUID, toLocalISOString } from "../services/utils";
-import { addTenureColumn, formatTenureOnDate } from "../services/radiographerTenure";
+import { addTenureColumn, formatTenureOnDate, tenureMonthsOnDate, compareTenureWorkload } from "../services/radiographerTenure";
 import { calculateAgeOnDate } from "../services/radiographerAge";
 import { fetchRadiographerBirthDates } from "../services/radiographerPrivateProfile";
 import { DailyDetailsModal } from "../components/dashboard/DailyDetailsModal";
@@ -1653,6 +1655,52 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
   };
 
   // ── LINE text (shared by preview + copy) ─────────────────────
+  const reportOrderReferenceDate = generalDates[generalDates.length - 1] || `${currentMonth}-${String(new Date(Number(currentMonth.slice(0, 4)), Number(currentMonth.slice(5)), 0).getDate()).padStart(2, "0")}`;
+  const reportOrderKey = `radiographer-monthly-order:v1:${currentUser.id}:${generalDates[0] || currentMonth}:${reportOrderReferenceDate}`;
+  const [showReportOrder, setShowReportOrder] = useState(false);
+  const [reportOrders, setReportOrders] = useState<Record<string, string[]>>({});
+  const [reportOrderBirthDates, setReportOrderBirthDates] = useState<Record<string, string>>({});
+  const [reportOrderError, setReportOrderError] = useState("");
+  const manualReportOrder = canEditTeachingAllocations ? (reportOrders[reportOrderKey] ?? readMonthlyOrder(reportOrderKey)) : [];
+  const reportOrderId = (name: string) => {
+    const matches = radiographers.filter(user => user.name === name);
+    return matches.length === 1 ? matches[0].id : `unmatched:${name}`;
+  };
+  const reportPoints = (row: any) => Math.round(computeTotalUnits(row) + (includeEstimation ? (row.estOnsiteUnits || 0) + (row.estRemoteUnits || 0) : 0));
+  const reportTenure = (name: string) => {
+    const matches = radiographers.filter(user => user.name === name);
+    return matches.length === 1 ? tenureMonthsOnDate(matches[0].hireDate, reportOrderReferenceDate) : null;
+  };
+  const reportCategoryRank = (name: string) => {
+    const groupId = groupAssignments[reportOrderId(name)];
+    const index = groups.findIndex(group => group.id === groupId);
+    return index < 0 ? groups.length : index;
+  };
+  const reportDefaultCompare = (a: any, b: any) => compareTenureWorkload(reportTenure(a.name), reportTenure(b.name), reportPoints(a), reportPoints(b));
+  const reportOrderRows = applyMonthlyClassOrder(workloadData, manualReportOrder, row => reportOrderId(row.name), row => reportCategoryRank(row.name), reportDefaultCompare).map(row => {
+    const id = reportOrderId(row.name);
+    const user = radiographers.find(user => user.id === id);
+    return { id, name: row.name, groupId: groups.some(group => group.id === groupAssignments[id]) ? groupAssignments[id] : "", groupName: groups.find(group => group.id === groupAssignments[id])?.name || "未分類", age: calculateAgeOnDate(reportOrderBirthDates[id], reportOrderReferenceDate), tenure: formatTenureOnDate(user?.hireDate, reportOrderReferenceDate), points: reportPoints(row) };
+  });
+  useEffect(() => {
+    if (!showReportOrder || !canEditTeachingAllocations) return;
+    let active = true;
+    setReportOrderBirthDates({});
+    setReportOrderError("");
+    fetchRadiographerBirthDates(radiographers.filter(u => u.isRadiographer).map(u => u.id)).then(data => {
+      if (active) setReportOrderBirthDates(data);
+    }).catch(() => { if (active) setReportOrderError("年紀資料讀取失敗，可重開排序面板再試；仍可依年資與點值調整。"); });
+    return () => { active = false; };
+  }, [showReportOrder, canEditTeachingAllocations, currentUser.id]);
+  const updateReportOrder = (ids: string[]) => {
+    if (!canEditTeachingAllocations) return;
+    setReportOrders(previous => ({ ...previous, [reportOrderKey]: ids }));
+    try {
+      localStorage.setItem(reportOrderKey, JSON.stringify(ids));
+      setReportOrderError("");
+    } catch { setReportOrderError("瀏覽器無法保存設定，目前順序僅在本次頁面有效。"); }
+  };
+
   const lineText = useMemo(() => {
     const startDate = generalDates[0] || "";
     const endDate = generalDates[generalDates.length - 1] || "";
@@ -1820,9 +1868,10 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
       text += `\n${g.name}\n`;
       if (!sortField) {
         rows = [...rows].sort(
-          (a, b) => computeTotalUnits(b) - computeTotalUnits(a),
+          reportDefaultCompare,
         );
       }
+      if (manualReportOrder.length) rows = applyMonthlyOrder(rows, manualReportOrder, row => reportOrderId(row.name), () => 0);
       text += rows.map((r) => fmt(r)).join(selectedDate ? "\n" : "\n\n") + "\n";
     });
     if (unassigned.length) {
@@ -1831,15 +1880,19 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
         text += `\n(未分類)\n`;
         if (!sortField) {
           rows = [...rows].sort(
-            (a, b) => computeTotalUnits(b) - computeTotalUnits(a),
+            reportDefaultCompare,
           );
         }
-        text += rows.map((r) => fmt(r)).join(selectedDate ? "\n" : "\n\n") + "\n";
+        if (manualReportOrder.length) rows = applyMonthlyOrder(rows, manualReportOrder, row => reportOrderId(row.name), () => 0);
+      text += rows.map((r) => fmt(r)).join(selectedDate ? "\n" : "\n\n") + "\n";
       }
     }
     return text.trim();
   }, [
     displayData,
+    manualReportOrder,
+    includeEstimation,
+    estimationStartDate,
     groups,
     groupAssignments,
     generalDates,
@@ -2466,8 +2519,33 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
         fgColor: { argb: "FFFCE4D6" },
       }; // 總加權 (橘色系)
 
+      const sortDesc = (a: any, b: any) => {
+        const ta = Math.round(
+          computeTotalUnits(a) +
+            (includeEstimation
+              ? (a.estOnsiteUnits || 0) + (a.estRemoteUnits || 0)
+              : 0),
+        );
+        const tb = Math.round(
+          computeTotalUnits(b) +
+            (includeEstimation
+              ? (b.estOnsiteUnits || 0) + (b.estRemoteUnits || 0)
+              : 0),
+        );
+        const tenureForName = (name: string) => {
+          const matches = exportedUsers.filter(user => user.name === name);
+          return matches.length === 1 ? tenureMonthsOnDate(matches[0].hireDate, reportReferenceDate) : null;
+        };
+        const categoryDifference = reportCategoryRank(a.name) - reportCategoryRank(b.name);
+        if (categoryDifference) return categoryDifference;
+        const aRank = manualReportOrder.indexOf(reportOrderId(a.name));
+        const bRank = manualReportOrder.indexOf(reportOrderId(b.name));
+        if (aRank >= 0 || bRank >= 0) return (aRank < 0 ? Number.MAX_SAFE_INTEGER : aRank) - (bRank < 0 ? Number.MAX_SAFE_INTEGER : bRank);
+        return compareTenureWorkload(tenureForName(a.name), tenureForName(b.name), ta, tb);
+      };
+
       // 資料列
-      summaryWorkloadData.forEach((row) => {
+      [...summaryWorkloadData].sort(sortDesc).forEach((row) => {
         const isAssistantRow = assistantNames.has(row.name);
         let richTextValue: any = { richText: [] };
         if (row.teachingDates && Object.keys(row.teachingDates).length > 0) {
@@ -2666,22 +2744,6 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
         if (gid && groupedData[gid] !== undefined) groupedData[gid].push(row);
         else unassignedData.push(row);
       });
-
-      const sortDesc = (a: any, b: any) => {
-        const ta = Math.round(
-          computeTotalUnits(a) +
-            (includeEstimation
-              ? (a.estOnsiteUnits || 0) + (a.estRemoteUnits || 0)
-              : 0),
-        );
-        const tb = Math.round(
-          computeTotalUnits(b) +
-            (includeEstimation
-              ? (b.estOnsiteUnits || 0) + (b.estRemoteUnits || 0)
-              : 0),
-        );
-        return tb - ta;
-      };
 
       const applyHeaderStyle = (rowObj: any, bgArgb: string) => {
         rowObj.height = 35;
@@ -3448,7 +3510,9 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
                   >
                     <FileSpreadsheet size={14} /> 月總匯出
                   </button>
+                  {canEditTeachingAllocations && <button type="button" onClick={() => setShowReportOrder(v => !v)} className="px-2.5 py-1 text-xs font-bold text-teal-700 rounded border border-teal-200">月報排序微調{manualReportOrder.length ? "（已套用）" : ""}</button>}
                 </div>
+
 
                 {/* 工具群組 */}
                 <div className="flex items-center gap-2">
@@ -4285,6 +4349,7 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
         </div>
       </div>
 
+      {showReportOrder && canEditTeachingAllocations && <MonthlyReportOrder rows={reportOrderRows} custom={manualReportOrder.length > 0} error={reportOrderError} onChange={updateReportOrder} onReset={() => updateReportOrder([])} onClose={() => setShowReportOrder(false)} />}
       <DailyDetailsModal
         isOpen={!!selectedRadiographerForDetails}
         onClose={() => setSelectedRadiographerForDetails(null)}

@@ -1,13 +1,20 @@
 import { describe, it, expect } from 'vitest';
 import ExcelJS from 'exceljs';
-import { formatTenureOnDate, addTenureColumn } from './radiographerTenure';
+import { formatTenureOnDate, addTenureColumn, compareTenureWorkload } from './radiographerTenure';
 describe('monthly report tenure', () => {
  it('uses completed years and months at report cutoff', () => {
-  expect(formatTenureOnDate('2020-12-15','2026-12-14')).toBe('5年11個月');
-  expect(formatTenureOnDate('2020-12-15','2026-12-15')).toBe('6年0個月');
-  expect(formatTenureOnDate('2024-02-29','2025-02-28')).toBe('1年0個月');
-  expect(formatTenureOnDate('2026-01-31','2026-02-28')).toBe('0年1個月');
+  expect(formatTenureOnDate('2020-12-15','2026-12-14')).toBe('5.9年');
+  expect(formatTenureOnDate('2020-12-15','2026-12-15')).toBe('6.0年');
+  expect(formatTenureOnDate('2024-02-29','2025-02-28')).toBe('1.0年');
+  expect(formatTenureOnDate('2026-01-31','2026-02-28')).toBe('0.1年');
   for(const date of [undefined,'','2026-02-30','2027-01-01']) expect(formatTenureOnDate(date,'2026-12-31')).toBe('');
+ });
+ it('sorts by completed years then workload ignoring fractional tenure', () => {
+  const rows = [{months:71,points:10},{months:60,points:100},{months:72,points:1},{months:null,points:999}];
+  rows.sort((a,b)=>compareTenureWorkload(a.months,b.months,a.points,b.points));
+  expect(rows.map(r=>r.points)).toEqual([1,100,10,999]);
+  // 11 months displays 0.9, and stays in the under-one-year group.
+  expect(compareTenureWorkload(11,0,1,20)).toBeGreaterThan(0);
  });
  it('preserves merged headings and metric values through actual xlsx roundtrip', async () => {
   const book=new ExcelJS.Workbook(), sheet=book.addWorksheet('月報');
