@@ -35,6 +35,7 @@ import {
 import { loadExcelJS } from "../services/exportLibraries";
 import { downloadExcelBuffer, finalizeExcelWorksheet, initializeExcelWorkbook, styleExcelTitle } from "../services/excelReportUtils";
 import { isUserOnEmploymentPause, generateUUID, toLocalISOString } from "../services/utils";
+import { addTenureColumn, formatTenureOnDate } from "../services/radiographerTenure";
 import { calculateAgeOnDate } from "../services/radiographerAge";
 import { fetchRadiographerBirthDates } from "../services/radiographerPrivateProfile";
 import { DailyDetailsModal } from "../components/dashboard/DailyDetailsModal";
@@ -3236,9 +3237,14 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
         });
       }
 
-      finalizeExcelWorksheet(worksheet, { headerRows: [2, 3], dataStartRow: 4, lastColumn: 40, freezeRows: 3, autoFilter: false, alternatingRows: false });
-      finalizeExcelWorksheet(worksheet2, { headerRows: [], dataStartRow: 1, lastColumn: 7, freezeRows: 0, freezeColumns: 0, autoFilter: false, alternatingRows: false });
-      finalizeExcelWorksheet(worksheet3, { headerRows: [], dataStartRow: 1, lastColumn: 16, freezeRows: 0, freezeColumns: 0, autoFilter: false, alternatingRows: false });
+      const getTenureForName = (name: string) => {
+        const matches = exportedUsers.filter(user => user.name === name);
+        return matches.length === 1 ? formatTenureOnDate(matches[0].hireDate, reportReferenceDate) : "";
+      };
+      [worksheet, worksheet2, worksheet3].forEach(sheet => addTenureColumn(sheet, getTenureForName));
+      finalizeExcelWorksheet(worksheet, { headerRows: [2, 3], dataStartRow: 4, lastColumn: 41, freezeRows: 3, autoFilter: false, alternatingRows: false });
+      finalizeExcelWorksheet(worksheet2, { headerRows: [], dataStartRow: 1, lastColumn: 8, freezeRows: 0, freezeColumns: 0, autoFilter: false, alternatingRows: false });
+      finalizeExcelWorksheet(worksheet3, { headerRows: [], dataStartRow: 1, lastColumn: 17, freezeRows: 0, freezeColumns: 0, autoFilter: false, alternatingRows: false });
       const ws4 = workbook.getWorksheet("劉雅萍");
       if (ws4) finalizeExcelWorksheet(ws4, { headerRows: [], dataStartRow: 1, lastColumn: 6, freezeRows: 0, freezeColumns: 0, autoFilter: false, alternatingRows: false });
       const buffer = await workbook.xlsx.writeBuffer();
