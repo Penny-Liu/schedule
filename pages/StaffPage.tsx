@@ -1,3 +1,4 @@
+import { canViewUltrasoundOrders, setUltrasoundOrderVisibility } from "../services/ultrasoundOrderVisibility";
 import { useTodayDate } from "../hooks/useTodayDate";
 import StaffPermissionCopy from "../components/staff/StaffPermissionCopy";
 import { matchesStaffDirectory } from "../services/staffDirectory";
@@ -1246,6 +1247,12 @@ const StaffPage: React.FC<StaffPageProps> = ({ currentUser }) => {
                       功能權限控管
                     </label>
                   </div>
+                  <label className="flex items-start gap-2 rounded-lg border border-teal-200 bg-teal-50 p-3 text-sm">
+                    <input type="checkbox" checked={canViewUltrasoundOrders({ permissions: formData.permissions })}
+                      onChange={e => setFormData({ ...formData, permissions: setUltrasoundOrderVisibility(formData.permissions, e.target.checked) })}
+                      className="mt-0.5 h-4 w-4 rounded border-teal-300 text-teal-600" />
+                    <span><span className="font-bold text-teal-800">查看放射師排班超音波醫令數</span><span className="mt-1 block text-xs text-teal-700">預設開放北投、大直超音波總量與各部位醫令數；取消勾選即隱藏，不影響排班瀏覽權限，也不開放編輯。</span></span>
+                  </label>
                   <div className="bg-gray-50 rounded-lg p-3 border border-gray-100 space-y-4 max-h-[500px] overflow-y-auto overflow-x-hidden">
                     {[
                       {
