@@ -1,3 +1,4 @@
+import { hmSpecialTaskLabel, compareHmProjectLast } from "../services/healthMgmtProject";
 import HealthMgmtCycleSettings from "../components/healthMgmt/HealthMgmtCycleSettings";
 import { fetchHMPersonalCycles } from "../services/healthMgmtPersonalCycleData";
 import { hmCampusCycles, hmCycleDates, resolveHMDefaultCycle, canManageHMStaff, type HMPersonalCycle } from "../services/healthMgmtPersonalCycles";
@@ -1804,6 +1805,8 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
   };
 
   const getTaskBadge = (taskStrs: string[]) => {
+    const special = hmSpecialTaskLabel(taskStrs);
+    if (special) return { label: special, borderClass: special === "英" ? "border-red-500" : "border-violet-500", textClass: special === "英" ? "text-red-600" : "text-violet-700" };
     if (!taskStrs || taskStrs.length === 0) return null;
     const rawTask = String(taskStrs[0] || "").split("@@")[0];
     const upperTask = rawTask.toUpperCase();
@@ -3995,8 +3998,8 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                                     groupData[station]?.[dStr] || [];
                                   const sortedCellData = [...cellData].sort(
                                     (a, b) =>
-                                      getTaskScore(a.task) -
-                                      getTaskScore(b.task),
+                                      compareHmProjectLast(a.task, b.task) ||
+                                      getTaskScore(a.task) - getTaskScore(b.task),
                                   );
                                   const d = new Date(dStr);
                                   const isWeekend =
@@ -4020,14 +4023,19 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                                             item.task,
                                           );
                                           const isOff = groupId === "OFF";
+                                          const specialTaskLabel = hmSpecialTaskLabel(item.task);
 
                                           return (
                                             <div
                                               key={`item-${i}`}
-                                              className={`flex items-center text-[10px] md:text-[11px] font-bold leading-tight pl-0.5 pr-1 py-0.5 rounded shadow-sm truncate max-w-[50px] md:max-w-[80px] w-full border-y border-r border-slate-200 ${isOff ? "bg-slate-100 border-l border-slate-200 text-slate-500" : badgeInfo ? `bg-white border-l-[3px] ${badgeInfo.borderClass} text-slate-700` : "bg-white border-l border-slate-200 text-slate-700"}`}
+                                              className={`flex items-center text-[10px] md:text-[11px] font-bold leading-tight pl-0.5 pr-1 py-0.5 rounded shadow-sm truncate ${specialTaskLabel === "專／英" ? "max-w-[72px] md:max-w-[96px]" : "max-w-[50px] md:max-w-[80px]"} w-full border-y border-r border-slate-200 ${isOff ? "bg-slate-100 border-l border-slate-200 text-slate-500" : badgeInfo ? `bg-white border-l-[3px] ${badgeInfo.borderClass} text-slate-700` : "bg-white border-l border-slate-200 text-slate-700"}`}
                                               title={`${item.user.name} (${item.task.join(", ")})`}
                                             >
-                                              {badgeInfo && !isOff && (
+                                              {specialTaskLabel && !isOff ? (
+                                                <span className="mr-px flex shrink-0 items-center font-black">
+                                                  {specialTaskLabel.split("／").map(label => <span key={label} className={label === "英" ? "text-red-600" : "text-violet-700"}>[{label}]</span>)}
+                                                </span>
+                                              ) : badgeInfo && !isOff && (
                                                 <span
                                                   className={`${badgeInfo.textClass} scale-[0.8] origin-left mr-px shrink-0 font-black`}
                                                 >
