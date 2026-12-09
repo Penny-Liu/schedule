@@ -1,3 +1,4 @@
+import HealthMgmtProjectRows from "../components/physician/HealthMgmtProjectRows";
 import { getPersonalStatisticsRanges } from "../services/statisticsCoverage";
 import React, { useState, useMemo, useEffect, useRef } from "react";
 import { db } from "../services/store";
@@ -5310,6 +5311,7 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
                     </React.Fragment>
                   );
                 })}
+                <HealthMgmtProjectRows isMobile={isMobile} dates={dateRange} shifts={db.getHealthMgmtShifts()} staff={db.getHealthMgmtStaff()} />
               </tbody>
             </table>
           </div>
