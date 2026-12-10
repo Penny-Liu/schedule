@@ -6782,6 +6782,7 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
                     "董事會",
                     "基因",
                     "代謝",
+                    "認知",
                   ].map((taskName) => {
                     const currentTasks = editData.task
                       ? editData.task

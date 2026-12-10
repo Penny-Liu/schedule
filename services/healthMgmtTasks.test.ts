@@ -1,6 +1,6 @@
 import {afterEach,describe,expect,it,vi} from 'vitest';
 import {db} from './store';
-import {hmEditorCampus} from './healthMgmtTasks';
+import {hmEditorCampus,hmEditorTimeOptions} from './healthMgmtTasks';
 const original=db.settings;
 afterEach(()=>{db.settings=original;vi.restoreAllMocks();});
 describe('campus project tasks',()=>{
@@ -22,9 +22,25 @@ describe('campus project tasks',()=>{
   await db.updateHealthMgmtTasks(['問診','新任務'],'大直');
   expect(db.settings.healthMgmtTasksByLocation).toEqual({北投:['北投'],大直:['問診','新任務','專案']});
  });
- it('chooses task options from the working campus rather than changing home membership',()=>{
-  expect(hmEditorCampus('北投','大直','大直')).toBe('北投');
-  expect(hmEditorCampus(undefined,'北投','大直')).toBe('北投');
-  expect(hmEditorCampus(undefined,'全部','大直')).toBe('大直');
+ it('keeps home-campus presets even when the selected view is the support campus',()=>{
+  expect(hmEditorCampus('大直','北投')).toBe('大直');
+  expect(hmEditorCampus('北投','大直')).toBe('北投');
+  expect(hmEditorCampus('大直','全部')).toBe('大直');
+  expect(hmEditorCampus(undefined,'北投')).toBe('北投');
+  expect(hmEditorCampus('全部','大直')).toBe('大直');
+ });
+});
+
+describe('health management time options across workplaces',()=>{
+ it('uses only the home-campus time presets while retaining the saved selection',()=>{
+  db.settings={...original,healthMgmtTimesByLocation:{大直:['07:00-15:00','07:30-','08:30-17:30'],北投:['09:00-17:00']}};
+  const campus=hmEditorCampus('大直','北投');
+  expect(hmEditorTimeOptions(db.getHealthMgmtTimes(campus),'08:30-17:30')).toEqual(['07:00-15:00','07:30-','08:30-17:30']);
+ });
+ it('keeps a saved custom time visible even when neither campus lists it',()=>{
+  expect(hmEditorTimeOptions(['08:00-16:00'],'08:30-17:30')).toEqual(['08:00-16:00','08:30-17:30']);
+ });
+ it('deduplicates shared presets without creating blank options',()=>{
+  expect(hmEditorTimeOptions(['08:00-16:00','08:00-16:00','  '],'')).toEqual(['08:00-16:00']);
  });
 });

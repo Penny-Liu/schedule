@@ -3,7 +3,7 @@ import HealthMgmtCycleSettings from "../components/healthMgmt/HealthMgmtCycleSet
 import { fetchHMPersonalCycles } from "../services/healthMgmtPersonalCycleData";
 import { hmCampusCycles, resolveHMDefaultCycle, canManageHMStaff, type HMPersonalCycle } from "../services/healthMgmtPersonalCycles";
 import { selectHMPeriodStaff, HM_DESIGNATION_ORDER as DESIGNATION_ORDER } from "../services/healthMgmtRoster";
-import { hmEditorCampus } from "../services/healthMgmtTasks";
+import { hmEditorCampus, hmEditorTimeOptions } from "../services/healthMgmtTasks";
 import { calculateHMCycleStatistics, type HMStatisticsScope } from "../services/healthMgmtCycleStatistics";
 import HealthMgmtLoad from '../components/healthMgmt/HealthMgmtLoad';
 import React, { useState, useEffect, useMemo, useRef } from "react";
@@ -563,11 +563,11 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
               setEditingShiftTime(parts[0]);
               setEditingShiftTask(parts.slice(1).join(" ")); // This is 'station' (崗位)
             } else {
-              setEditingShiftTime("");
+              setEditingShiftTime(existing.time||"");
               setEditingShiftTask(existing.station);
             }
           } else {
-            setEditingShiftTime("");
+            setEditingShiftTime(existing.time||"");
             setEditingShiftTask("");
           }
           // 假：task 是假別，特別處理
@@ -581,7 +581,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
               .map((t) => t.trim())
               .filter(Boolean);
             // Get the relevant tasks for this user's location to correctly identify presets
-            const userLoc = hmEditorCampus(existing.location,currentUserLocation,healthMgmtStaff.find((s) => s.id === userId)?.location);
+            const userLoc = hmEditorCampus(healthMgmtStaff.find((s) => s.id === userId)?.location,currentUserLocation);
             const currentLocTasks = db.getHealthMgmtTasks(userLoc);
 
             const presets = parts.filter((p) => currentLocTasks.includes(p));
@@ -3551,7 +3551,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                         </label>
                         <div className="flex flex-wrap gap-1.5 p-1 max-h-[300px] overflow-y-auto custom-scrollbar">
                           {(selectedCell
-                            ? db.getHealthMgmtStations(hmEditorCampus(editingShiftLocation,currentUserLocation,healthMgmtStaff.find(s=>s.id===selectedCell.userId)?.location))
+                            ? db.getHealthMgmtStations(hmEditorCampus(healthMgmtStaff.find(s=>s.id===selectedCell.userId)?.location,currentUserLocation))
                             : hmStations
                           ).map((st) => (
                             <button
@@ -3650,7 +3650,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                             </label>
                             <div className="flex flex-wrap gap-1.5 p-1 max-h-[300px] overflow-y-auto custom-scrollbar">
                               {(selectedCell
-                                ? [...new Set([...db.getHealthMgmtTasks(hmEditorCampus(editingShiftLocation,currentUserLocation,healthMgmtStaff.find(s=>s.id===selectedCell.userId)?.location)),...editingShiftSubTask])]
+                                ? [...new Set([...db.getHealthMgmtTasks(hmEditorCampus(healthMgmtStaff.find(s=>s.id===selectedCell.userId)?.location,currentUserLocation)),...editingShiftSubTask])]
                                 : hmTasks
                               ).map((tk) => (
                                 <button
@@ -3719,8 +3719,11 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                             </label>
                             <div className="flex flex-wrap gap-1.5 p-1 mb-2">
                               {(selectedCell
-                                ? db.getHealthMgmtTimes(hmEditorCampus(editingShiftLocation,currentUserLocation,healthMgmtStaff.find(s=>s.id===selectedCell.userId)?.location))
-                                : hmTimes
+                                ? hmEditorTimeOptions(
+                                    db.getHealthMgmtTimes(hmEditorCampus(healthMgmtStaff.find(s=>s.id===selectedCell.userId)?.location,currentUserLocation)),
+                                    editingShiftTime,
+                                  )
+                                : hmEditorTimeOptions(hmTimes,editingShiftTime)
                               ).map((time) => (
                                 <button
                                   key={time}
