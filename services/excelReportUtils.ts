@@ -166,12 +166,26 @@ export const finalizeExcelWorksheet = (
     landscape = lastColumn > 8,
     alternatingRows = true,
     preserveFills = true,
-    printTitleRows = `1:${freezeRows}`,
+    printTitleRows,
     fitToHeight = 0,
     paperSize = 9,
     zoomScale = 85,
     printArea,
   } = options;
+
+  if (!Number.isInteger(freezeRows) || freezeRows < 0 || freezeRows >= 1048576 ||
+      !Number.isInteger(freezeColumns) || freezeColumns < 0 || freezeColumns >= 16384) {
+    throw new Error("Excel 凍結範圍無效，請使用有效的列數與欄數。");
+  }
+  let repeatRows: string | undefined;
+  const requestedRows = printTitleRows === undefined ? (freezeRows > 0 ? `1:${freezeRows}` : "") : printTitleRows.trim().replace(/\$/g, "");
+  if (requestedRows) {
+    const match = /^(\d+):(\d+)$/.exec(requestedRows);
+    if (!match || Number(match[1]) < 1 || Number(match[2]) < Number(match[1]) || Number(match[2]) > 1048576) {
+      throw new Error("Excel 列印重複列範圍無效，列號必須至少為 1，且結束列不得早於開始列。");
+    }
+    repeatRows = `${Number(match[1])}:${Number(match[2])}`;
+  }
 
   const finalRow = worksheet.rowCount;
   const headerSet = new Set(headerRows);
@@ -229,13 +243,9 @@ export const finalizeExcelWorksheet = (
   }
 
   worksheet.views = [
-    {
-      state: "frozen",
-      xSplit: freezeColumns,
-      ySplit: freezeRows,
-      showGridLines: false,
-      zoomScale,
-    },
+    freezeRows > 0 || freezeColumns > 0
+      ? { state: "frozen", xSplit: freezeColumns, ySplit: freezeRows, showGridLines: false, zoomScale }
+      : { state: "normal", showGridLines: false, zoomScale },
   ];
   worksheet.pageSetup = {
     ...worksheet.pageSetup,
@@ -245,7 +255,7 @@ export const finalizeExcelWorksheet = (
     fitToWidth: 1,
     fitToHeight,
     horizontalCentered: true,
-    printTitlesRow: printTitleRows,
+    printTitlesRow: repeatRows,
     ...(printArea ? { printArea } : {}),
     margins: {
       left: 0.25,

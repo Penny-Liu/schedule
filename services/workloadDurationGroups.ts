@@ -70,7 +70,7 @@ export function groupWorkloadDurations(rows: ExamDurationRow[], selectedKey = ''
     radiographer_id:person[0].radiographer_id,radiographer_name:person[0].radiographer_name,category:def.category,fieldKey:def.key,label:def.label,
     quantity:countRows.reduce((s,r)=>s+r.total_count,0),quantityUnit:def.unit,timeBasis,...stats,
     plannedAverageMinutes:plannedStats.averageMinutes,plannedSampleCount:plannedStats.valid_count,
-    allocatedAverageMinutes:allocated.averageMinutes,allocatedOrderCount:allocated.valid_count,allocationApplicable,
+    allocatedAverageMinutes:allocated.averageMinutes,allocatedMedianMinutes:allocated.medianMinutes,allocatedOrderCount:allocated.valid_count,allocationApplicable,
     note:def.key==='usFibrosis'?'僅保留檢查量，不列入耗時':stats.valid_count===0 ? (def.label.includes('後處理') ? '未記錄有效後處理時間' : def.category==='US'&&def.key!=='us' ? '缺少獨立單項計時' : countRows.length?'沒有有效時間紀錄':'本期無紀錄') : def.category==='MR'&&stats.valid_count<2 ? '樣本數不足' : stats.valid_count<10 ? '可供參考' : stats.validRate<0.8 ? '僅部分紀錄有有效時間' : '可供參考',
    });
   }

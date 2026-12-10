@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import ExcelJS from "exceljs";
+import JSZip from "jszip";
+import fs from "node:fs/promises";
+import { optimizeMonthlyReadability, setMonthlyReportTitle } from "./monthlyReportLayout";
 import {
   EXCEL_REPORT_COLORS,
   finalizeExcelWorksheet,
@@ -114,4 +117,56 @@ describe("Excel report design helpers", () => {
     expect(formatExcelScheduleLabel("BMD/DX")).toBe("BMD/DX");
     expect(getExcelTextLineCount("技術\n支援\n開")).toBe(3);
   });
+  it("does not emit zero-row print titles or an empty frozen pane", async () => {
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet("劉雅萍");
+    sheet.addRow(["工作職責與績效總覽"]);
+    finalizeExcelWorksheet(sheet, { headerRows: [], dataStartRow: 1, lastColumn: 6, freezeRows: 0, freezeColumns: 0 });
+    const zip = await JSZip.loadAsync(await workbook.xlsx.writeBuffer());
+    const xml = await zip.file("xl/workbook.xml")!.async("string");
+    const view = await zip.file("xl/worksheets/sheet1.xml")!.async("string");
+    expect(xml).not.toContain("$1:$0");
+    expect(xml).not.toContain('_xlnm.Print_Titles');
+    expect(view).not.toContain('<pane');
+    expect(sheet.views[0].state).toBe("normal");
+  });
+
+  it("rejects invalid explicit repeat ranges and keeps valid column-only freezing", async () => {
+    for (const value of ["1:0", "0:2", "3:2", "1:1048577", "A:B"]) {
+      const sheet = new ExcelJS.Workbook().addWorksheet("測試");
+      expect(() => finalizeExcelWorksheet(sheet, { printTitleRows: value })).toThrow("重複列");
+    }
+    const workbook = new ExcelJS.Workbook(), sheet = workbook.addWorksheet("僅姓名凍結");
+    sheet.addRow(["姓名", "總單位"]);
+    finalizeExcelWorksheet(sheet, { headerRows: [], freezeRows: 0, freezeColumns: 1 });
+    sheet.pageSetup.printTitlesColumn = "A:A";
+    const zip = await JSZip.loadAsync(await workbook.xlsx.writeBuffer());
+    const xml = await zip.file("xl/workbook.xml")!.async("string");
+    const view = await zip.file("xl/worksheets/sheet1.xml")!.async("string");
+    expect(xml).toContain("$A:$A"); expect(xml).not.toContain("$1:$0");
+    expect(view).toContain('xSplit="1"'); expect(view).not.toContain('ySplit="0"');
+  });
+
+  it("writes valid monthly print titles across normal and frozen sheets, including the final personal sheet", async () => {
+    const book = new ExcelJS.Workbook();
+    for (const name of ["工作量統計", "排序", "排序+檢查量", "職等與貢獻參考", "技能明細", "劉雅萍"]) {
+      const sheet = book.addWorksheet(name);
+      sheet.mergeCells("A1:D1"); sheet.getCell("A1").value = name;
+      sheet.addRow(["姓名", "年資", "技能", "總單位"]); sheet.addRow(["示範同仁", "5.0年", "11／12", 123]);
+      const personal = name === "劉雅萍";
+      finalizeExcelWorksheet(sheet, { headerRows: personal ? [] : [2], dataStartRow: personal ? 1 : 3, lastColumn: 4, freezeRows: personal ? 0 : 2, freezeColumns: personal ? 0 : 1 });
+      optimizeMonthlyReadability(sheet, { names: ["示範同仁"], headerRows: personal ? [] : [2] });
+      if (name === "工作量統計") setMonthlyReportTitle(sheet, "2026年 12月放射師工作量統計", "排班週期：第12週期（12/03-12/31）");
+    }
+    const buffer = await book.xlsx.writeBuffer(), zip = await JSZip.loadAsync(buffer);
+    const xml = await zip.file("xl/workbook.xml")!.async("string");
+    expect(xml).not.toMatch(/\$0(?:[:<]|&)/);
+    expect(await zip.file("xl/worksheets/sheet6.xml")!.async("string")).not.toContain("<pane");
+    const reopened = new ExcelJS.Workbook(); await reopened.xlsx.load(buffer);
+    expect(reopened.worksheets.at(-1)?.name).toBe("劉雅萍");
+    expect(reopened.getWorksheet("劉雅萍")!.pageSetup.printTitlesRow).toBeUndefined();
+    expect(reopened.getWorksheet("工作量統計")!.getCell("D3").value).toBe(123);
+    if (process.env.EXCEL_REPAIR_PREVIEW) await fs.writeFile(process.env.EXCEL_REPAIR_PREVIEW, Buffer.from(buffer));
+  });
+
 });

@@ -31,7 +31,7 @@ export interface DurationSyncDay {
   algorithm: string;
 }
 
-export async function fetchExamDuration(from: string, to: string, signal?: AbortSignal, expectedAuthUserId?: string) {
+export async function fetchExamDuration(from: string, to: string, signal?: AbortSignal, expectedAuthUserId?: string, filters?: { staffNames?: string[]; metricScopes?: ExamDurationRow["metric_scope"][] }) {
   if (!expectedAuthUserId) throw new Error("此帳號尚未完成安全登入設定，請聯絡系統管理員。耗時統計不開放匿名讀取。");
   const { data: identity, error: identityError } = await supabase.auth.getUser();
   if (identityError || !identity.user || identity.user.id !== expectedAuthUserId) {
@@ -43,6 +43,8 @@ export async function fetchExamDuration(from: string, to: string, signal?: Abort
       .gte('exam_date', from).lte('exam_date', to)
       .order('exam_date').order('metric_scope').order('radiographer_id').order('category').order('exam_name').order('location').order('resource_name')
       .range(offset, offset + 999);
+    if (filters?.staffNames?.length) query = query.in("radiographer_name", filters.staffNames);
+    if (filters?.metricScopes?.length) query = query.in("metric_scope", filters.metricScopes);
     if (signal) query = query.abortSignal(signal);
     const { data, error } = await query;
     if (error) throw error;
