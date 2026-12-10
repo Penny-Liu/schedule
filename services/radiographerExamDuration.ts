@@ -31,7 +31,15 @@ export interface DurationSyncDay {
   algorithm: string;
 }
 
-export async function fetchExamDuration(from: string, to: string, signal?: AbortSignal, expectedAuthUserId?: string, filters?: { staffNames?: string[]; metricScopes?: ExamDurationRow["metric_scope"][] }) {
+export const durationQualityFields=['missing_time_count','invalid_time_count','zero_count','negative_count','shared_interval_count','duplicate_count','outlier_count','missing_staff_count'] as const;
+const durationIdentityFields='metric_scope,exam_date,radiographer_id,radiographer_name,category,exam_name,location,resource_name';
+export const durationRowKey=(row:ExamDurationRow)=>JSON.stringify([row.metric_scope,row.exam_date,row.radiographer_id,row.radiographer_name,row.category,row.exam_name,row.location,row.resource_name]);
+export function mergeDurationQuality(rows:ExamDurationRow[],qualityRows:ExamDurationRow[]){
+ const byKey=new Map(qualityRows.map(row=>[durationRowKey(row),row]));
+ if(rows.length!==qualityRows.length||byKey.size!==qualityRows.length||rows.some(row=>{const quality=byKey.get(durationRowKey(row));return !quality||quality.synced_at!==row.synced_at||quality.algorithm!==row.algorithm;}))return null;
+ return rows.map(row=>({...row,...byKey.get(durationRowKey(row))}));
+}
+export async function fetchExamDuration(from: string, to: string, signal?: AbortSignal, expectedAuthUserId?: string, filters?: { staffNames?: string[]; metricScopes?: ExamDurationRow["metric_scope"][]; summaryOnly?:boolean; qualityOnly?:boolean }) {
   if (!expectedAuthUserId) throw new Error("此帳號尚未完成安全登入設定，請聯絡系統管理員。耗時統計不開放匿名讀取。");
   const { data: identity, error: identityError } = await supabase.auth.getUser();
   if (identityError || !identity.user || identity.user.id !== expectedAuthUserId) {
@@ -39,7 +47,7 @@ export async function fetchExamDuration(from: string, to: string, signal?: Abort
   }
   const rows: ExamDurationRow[] = [];
   for (let offset = 0; ; offset += 1000) {
-    let query = supabase.from('radiographer_exam_duration_daily').select('*')
+    let query = supabase.from('radiographer_exam_duration_daily').select(filters?.qualityOnly?`${durationIdentityFields},synced_at,algorithm,${durationQualityFields.join(',')}`:filters?.summaryOnly?`${durationIdentityFields},total_count,valid_count,claustrophobia_count,duration_histogram,synced_at,algorithm`:'*')
       .gte('exam_date', from).lte('exam_date', to)
       .order('exam_date').order('metric_scope').order('radiographer_id').order('category').order('exam_name').order('location').order('resource_name')
       .range(offset, offset + 999);
@@ -48,9 +56,10 @@ export async function fetchExamDuration(from: string, to: string, signal?: Abort
     if (signal) query = query.abortSignal(signal);
     const { data, error } = await query;
     if (error) throw error;
-    rows.push(...(data || []));
+    rows.push(...((data || []) as unknown as ExamDurationRow[]));
     if (!data || data.length < 1000) break;
   }
+  if(filters?.qualityOnly)return {rows,days:[] as DurationSyncDay[]};
   let syncQuery = supabase.from('radiographer_exam_duration_sync_days').select('exam_date,source_count,synced_at,algorithm')
     .gte('exam_date', from).lte('exam_date', to).order('exam_date');
   if (signal) syncQuery = syncQuery.abortSignal(signal);

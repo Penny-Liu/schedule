@@ -1,3 +1,4 @@
+import {setReadDiagnostics,clearReadDiagnostics} from './services/readDiagnostics';
 import {bindPageLifecycle} from "./services/pageLifecycle";
 import {dataUserKey,landingPage} from "./services/pageDataPlan";
 import React, { lazy, Suspense, useState, useEffect } from "react";
@@ -70,6 +71,7 @@ class ErrorBoundary extends React.Component<
 
 const App: React.FC = () => {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
+  useEffect(()=>{setReadDiagnostics(false);clearReadDiagnostics();},[currentUser?.id,currentUser?.role,currentUser?.authUserId]);
   const [currentPage, setCurrentPage] = useState("dashboard");
   const [isLoading, setIsLoading] = useState(true);
   const [readyPageKey,setReadyPageKey]=useState("");

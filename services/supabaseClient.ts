@@ -1,5 +1,6 @@
 /// <reference types="vite/client" />
 
+import { createDiagnosticFetch } from './readDiagnostics';
 import { createClient } from '@supabase/supabase-js';
 import { configureDeveloperSandbox, sandboxFetch } from './developerSandbox';
 
@@ -31,5 +32,5 @@ if (
 
 configureDeveloperSandbox(supabaseUrl);
 export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
-  global: { fetch: sandboxFetch },
+  global: { fetch: createDiagnosticFetch(sandboxFetch) },
 });
