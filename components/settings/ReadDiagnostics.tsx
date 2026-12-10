@@ -1,0 +1,7 @@
+import React,{useEffect,useState} from 'react';
+import {readDiagnostics,setReadDiagnostics,clearReadDiagnostics} from '../../services/readDiagnostics';
+export default function ReadDiagnostics(){
+ const [state,setState]=useState(readDiagnostics);
+ useEffect(()=>{const timer=setInterval(()=>setState(readDiagnostics()),1000);return()=>clearInterval(timer);},[]);
+ return <details className="bg-white rounded-xl border p-5"><summary className="font-bold cursor-pointer">資料讀取診斷（本機）</summary><p className="text-sm text-slate-500 my-3">開啟後操作欲檢查的功能，再回此處查看。只統計此分頁的資料表 GET 請求，不記錄內容、不上傳。大小為未壓縮回應估計，非 Supabase 計費流量；不含即時連線、登入與檔案下載。</p><div className="flex gap-3 mb-3"><button className="border rounded px-3 py-2" onClick={()=>{setReadDiagnostics(!state.enabled);setState(readDiagnostics());}}>{state.enabled?'停止量測':'開始量測'}</button><button className="border rounded px-3 py-2" onClick={()=>{clearReadDiagnostics();setState(readDiagnostics());}}>清除紀錄</button></div><p className="text-sm">{state.enabled?'量測中':'已停止'}・離開系統設定後仍可量測，重新整理後清空。</p><div className="overflow-x-auto"><table className="w-full text-sm mt-3"><thead><tr>{['資料表','請求','筆數','估計 KB','失敗'].map(t=><th className="text-left p-2" key={t}>{t}</th>)}</tr></thead><tbody>{state.metrics.sort((a,b)=>b.bytes-a.bytes).map(r=><tr key={r.table} className="border-t">{[r.table,r.requests,r.rows,(r.bytes/1024).toFixed(1),r.failures].map((v,i)=><td key={i} className="p-2">{v}</td>)}</tr>)}</tbody></table></div></details>;
+}

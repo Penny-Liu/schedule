@@ -35,3 +35,23 @@ it('scopes matrix requests to visible people and omits unused timing scopes',asy
  expect(q.in).toHaveBeenCalledWith('radiographer_name',['甲']);
  expect(q.in).toHaveBeenCalledWith('metric_scope',['item','flow','allocated','allocation_flow']);
 });
+it('keeps histograms in summaries and reads quality counters separately without reloading histograms',async()=>{
+ mocks.getUser.mockResolvedValue({data:{user:{id:'expected'}},error:null});
+ const q:any={select:vi.fn(()=>q),gte:vi.fn(()=>q),lte:vi.fn(()=>q),order:vi.fn(()=>q),range:vi.fn(()=>q),then:(resolve:any)=>Promise.resolve({data:[],error:null}).then(resolve)};mocks.from.mockReturnValue(q);
+ await fetchExamDuration('2026-11-03','2026-12-02',undefined,'expected',{summaryOnly:true});
+ const summary=q.select.mock.calls[0][0];expect(summary).toContain('duration_histogram');expect(summary).not.toContain('missing_time_count');
+ vi.clearAllMocks();mocks.getUser.mockResolvedValue({data:{user:{id:'expected'}},error:null});mocks.from.mockReturnValue(q);
+ await fetchExamDuration('2026-11-03','2026-12-02',undefined,'expected',{qualityOnly:true});
+ const quality=q.select.mock.calls[0][0];expect(quality).toContain('missing_time_count');expect(quality).toContain('synced_at');expect(quality).not.toContain('duration_histogram');expect(mocks.from).toHaveBeenCalledTimes(1);
+});
+it('merges matching quality without changing histograms and rejects resynced or incomplete detail',async()=>{
+ const {mergeDurationQuality}=await import('./radiographerExamDuration');
+ const {summarizeExamDurations}=await import('./examDurationMetrics');
+ const base:any={metric_scope:'flow',exam_date:'2026-11-03',radiographer_id:'a',radiographer_name:'甲',category:'MR',exam_name:'MR大男',location:'北投',resource_name:'MR',synced_at:'2026-12-01',algorithm:'actual-flow-v4',total_count:3,valid_count:3,duration_histogram:{'600':1,'1800':2}};
+ const quality:any={...base,missing_time_count:2};delete quality.duration_histogram;delete quality.total_count;delete quality.valid_count;
+ const merged=mergeDurationQuality([base],[quality])!;
+ expect(summarizeExamDurations(merged).medianMinutes).toBe(summarizeExamDurations([base]).medianMinutes);
+ expect(merged[0].missing_time_count).toBe(2);expect(merged[0].duration_histogram).toEqual(base.duration_histogram);
+ expect(mergeDurationQuality([base],[{...quality,synced_at:'changed'}])).toBeNull();
+ expect(mergeDurationQuality([base],[])).toBeNull();
+});

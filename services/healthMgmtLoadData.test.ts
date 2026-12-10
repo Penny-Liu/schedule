@@ -20,3 +20,13 @@ describe('health management load identity errors',()=>{
   expect(mock.from).not.toHaveBeenCalled();
  });
 });
+it('omits medical-order items from calendar reads and scopes drilldowns to one campus',async()=>{
+ mock.getUser.mockResolvedValue({data:{user:{id:'expected'}},error:null});
+ const queries:any[]=[];
+ mock.from.mockImplementation(()=>{const q:any={select:vi.fn(()=>q),gte:vi.fn(()=>q),lte:vi.fn(()=>q),order:vi.fn(()=>q),range:vi.fn(()=>q),eq:vi.fn(()=>q),then:(resolve:any)=>Promise.resolve({data:[],error:null}).then(resolve)};queries.push(q);return q;});
+ await fetchHealthMgmtLoad('2026-11-01','2026-12-02','expected');
+ expect(queries[0].select.mock.calls[0][0]).not.toContain('items');expect(queries[0].select).not.toHaveBeenCalledWith('*');
+ queries.length=0;
+ await fetchHealthMgmtLoad('2026-11-20','2026-11-20','expected',undefined,'大直');
+ expect(queries[0].select).toHaveBeenCalledWith('*');expect(queries[0].eq).toHaveBeenCalledWith('location','大直');
+});

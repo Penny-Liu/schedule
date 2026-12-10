@@ -1,3 +1,4 @@
+import ReadDiagnostics from '../components/settings/ReadDiagnostics';
 import {usePageRecovery} from "../hooks/usePageRecovery";
 import {fetchOperationLogPage,canReadOperationLogs,type LogCursor} from "../services/operationLogPages";
 import DatabaseBackupManagement from "../components/settings/DatabaseBackupManagement";
@@ -1023,6 +1024,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser }) => {
 
         {activeTab === "system" && (
           <>
+            {isSystemAdmin && <ReadDiagnostics/>}
             {/* --- SYSTEM SETTINGS (ADMIN ONLY) --- */}
             {isSupervisorOrAdmin && (
               <>
