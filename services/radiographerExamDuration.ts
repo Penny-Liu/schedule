@@ -1,3 +1,4 @@
+import {fetchStatisticsSyncStatus} from './statisticsSyncStatus';
 import { supabase } from './supabaseClient';
 
 export interface ExamDurationRow {
@@ -59,11 +60,12 @@ export async function fetchExamDuration(from: string, to: string, signal?: Abort
     rows.push(...((data || []) as unknown as ExamDurationRow[]));
     if (!data || data.length < 1000) break;
   }
-  if(filters?.qualityOnly)return {rows,days:[] as DurationSyncDay[]};
+  if(filters?.qualityOnly)return {rows,days:[] as DurationSyncDay[],syncStatus:[],syncStatusNotice:''};
   let syncQuery = supabase.from('radiographer_exam_duration_sync_days').select('exam_date,source_count,synced_at,algorithm')
     .gte('exam_date', from).lte('exam_date', to).order('exam_date');
   if (signal) syncQuery = syncQuery.abortSignal(signal);
   const { data, error } = await syncQuery;
   if (error) throw error;
-  return { rows, days: (data || []) as DurationSyncDay[] };
+  const status=filters?.summaryOnly?await fetchStatisticsSyncStatus('exam_duration',from,to,signal):{syncStatus:[],syncStatusNotice:''};
+  return {...status, rows, days: (data || []) as DurationSyncDay[] };
 }

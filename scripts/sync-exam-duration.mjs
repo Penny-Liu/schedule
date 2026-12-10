@@ -1,3 +1,4 @@
+import {runStatisticsSnapshotSync} from './statistics-snapshot-sync.mjs';
 import 'dotenv/config';
 import { createClient } from '@supabase/supabase-js';
 import { pathToFileURL } from 'node:url';
@@ -31,6 +32,7 @@ export async function syncExamDuration({ from, to, write = false }) {
     await assertDurationWriteCompatibility(db);
   }
   const capturedAt = new Date().toISOString();
+  const {rows:summaries}=await runStatisticsSnapshotSync({db,module:'exam_duration',days,capturedAt,load:async()=>{
   const session = await getSalesforceSession();
   const { records } = await runSoqlQuery({ ...session, soql: `
     SELECT Id, Order__c, Order__r.Care__c, Checkup__c, CheckupReservationId__c, ProcessType__c, Gender__c, CheckStartDate__c, Radiologist__c, Radiologist__r.Name,
@@ -42,7 +44,8 @@ export async function syncExamDuration({ from, to, write = false }) {
       AND ResourceCategory__c IN ('MR','CT','US','BMD','MG','DX')
       AND Checkup_Status__c = '10' AND End__c = true
   ` });
-  const summaries = buildAllExamDurationSummaries(records, capturedAt);
+  return buildAllExamDurationSummaries(records, capturedAt);
+  }});
   const diagnostics = {};
   for (const row of summaries) {
     const group = diagnostics[`${row.metric_scope}:${row.category}`] ||= {};
@@ -50,12 +53,6 @@ export async function syncExamDuration({ from, to, write = false }) {
   }
   console.log(JSON.stringify({ from, to, mode: write ? 'write' : 'audit', diagnostics }, null, 2));
   if (!write) return { summaries, diagnostics };
-  for (const day of days) {
-    const { error } = await db.rpc('replace_radiographer_exam_duration_day', {
-      p_date: day, p_rows: summaries.filter(row => row.exam_date === day), p_captured_at: capturedAt,
-    });
-    if (error) throw new Error(`耗時同步未完成 (${day})：${error.message}`);
-  }
   console.log(`耗時同步完成：${days.length} 天、${summaries.length} 筆每日彙總。`);
   return { summaries, diagnostics };
 }
