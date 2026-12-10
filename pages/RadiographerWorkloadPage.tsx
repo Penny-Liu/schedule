@@ -1,3 +1,11 @@
+import GradeManagement from "../components/grades/GradeManagement";
+import { useRadiographerGradeLabels } from "../hooks/useRadiographerGradeLabels";
+import { fetchGradeSummary, gradeError } from "../services/radiographerGradeData";
+import { canReadGrades, effectiveGrade, type GradeSummaryRecord } from "../services/radiographerGrades";
+import ContributionTrialPanel from "../components/workload/ContributionTrialPanel";
+import { moveMonthlyNameFirst, emphasizeMonthlyNames, writeSkillReviewMatrix, optimizeMonthlyReadability, setMonthlyReportTitle } from "../services/monthlyReportLayout";
+import TalentContribution from "../components/workload/TalentContribution";
+import { buildSkillReport, contributionPerDay } from "../services/radiographerSkillReport";
 import MonthlyReportOrder from "../components/workload/MonthlyReportOrder";
 import { applyMonthlyOrder, applyMonthlyClassOrder, readMonthlyOrder } from "../services/monthlyReportOrder";
 import { getAutomaticTeachingRemainder } from "../services/radiographerTeachingRemainder";
@@ -37,7 +45,7 @@ import {
 import { loadExcelJS } from "../services/exportLibraries";
 import { downloadExcelBuffer, finalizeExcelWorksheet, initializeExcelWorkbook, styleExcelTitle } from "../services/excelReportUtils";
 import { isUserOnEmploymentPause, generateUUID, toLocalISOString } from "../services/utils";
-import { addTenureColumn, formatTenureOnDate, tenureMonthsOnDate, compareTenureWorkload } from "../services/radiographerTenure";
+import { addTenureColumn, addMonthlyReportColumn, formatTenureOnDate, tenureMonthsOnDate, compareTenureWorkload } from "../services/radiographerTenure";
 import { calculateAgeOnDate } from "../services/radiographerAge";
 import { fetchRadiographerBirthDates } from "../services/radiographerPrivateProfile";
 import { DailyDetailsModal } from "../components/dashboard/DailyDetailsModal";
@@ -306,6 +314,7 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
   // 用來儲存「單日篩選」的狀態
   const [selectedDate, setSelectedDate] = useState<string>("");
   const [cycleDailyData, setCycleDailyData] = useState<any[]>([]);
+  const [trialWorkloadReady, setTrialWorkloadReady] = useState(false);
   const [savedTeachingAllocations, setSavedTeachingAllocations] = useState<
     RadiographerTeachingAllocation[]
   >([]);
@@ -557,6 +566,8 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
 
   // 取得該週期的每日明細資料 (以支援單日切換)
   useEffect(() => {
+    let active = true, workloadReady = false, teachingReady = false;
+    setTrialWorkloadReady(false);
     if (generalDates.length > 0 && radiographers.length > 0) {
       let minDate = generalDates[0];
       let maxDate = generalDates[generalDates.length - 1];
@@ -580,20 +591,25 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
 
       db.fetchDailyWorkloadsByRange(fetchMinDateStr, maxDate)
         .then((data) => {
+          if (!active) return;
+          workloadReady = true; setTrialWorkloadReady(workloadReady && teachingReady);
           setCycleDailyDataDebug(`Success: fetched ${data.length} rows, range: ${minDate} to ${maxDate}`);
           setCycleDailyData(data);
         })
         .catch((e) => {
+          if (!active) return;
           setCycleDailyDataDebug(`Error: ${e.message}, range: ${minDate} to ${maxDate}`);
           console.error(e);
         });
       fetchTeachingAllocationsByRange(fetchMinDateStr, maxDate)
-        .then(setSavedTeachingAllocations)
+        .then(data => { if (active) { teachingReady = true; setSavedTeachingAllocations(data); setTrialWorkloadReady(workloadReady && teachingReady); } })
         .catch((error) => {
+          if (!active) return;
           console.error("Failed to fetch teaching allocations:", error);
           setSavedTeachingAllocations([]);
         });
     }
+    return () => { active = false; };
   }, [generalDates, radiographers, currentMonth, selectedDate, refreshCycleDailyDataTrigger]);
 
   useEffect(() => {
@@ -1658,6 +1674,9 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
   const reportOrderReferenceDate = generalDates[generalDates.length - 1] || `${currentMonth}-${String(new Date(Number(currentMonth.slice(0, 4)), Number(currentMonth.slice(5)), 0).getDate()).padStart(2, "0")}`;
   const reportOrderKey = `radiographer-monthly-order:v1:${currentUser.id}:${generalDates[0] || currentMonth}:${reportOrderReferenceDate}`;
   const [showReportOrder, setShowReportOrder] = useState(false);
+  const [showTalentContribution, setShowTalentContribution] = useState(false);
+  const [showContributionTrial, setShowContributionTrial] = useState(false);
+  const [showGradeManagement, setShowGradeManagement] = useState(false);
   const [reportOrders, setReportOrders] = useState<Record<string, string[]>>({});
   const [reportOrderBirthDates, setReportOrderBirthDates] = useState<Record<string, string>>({});
   const [reportOrderError, setReportOrderError] = useState("");
@@ -1683,15 +1702,26 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
     return { id, name: row.name, groupId: groups.some(group => group.id === groupAssignments[id]) ? groupAssignments[id] : "", groupName: groups.find(group => group.id === groupAssignments[id])?.name || "未分類", age: calculateAgeOnDate(reportOrderBirthDates[id], reportOrderReferenceDate), tenure: formatTenureOnDate(user?.hireDate, reportOrderReferenceDate), points: reportPoints(row) };
   });
   useEffect(() => {
-    if (!showReportOrder || !canEditTeachingAllocations) return;
+    if ((!showReportOrder && !showTalentContribution) || !canEditTeachingAllocations) return;
     let active = true;
     setReportOrderBirthDates({});
     setReportOrderError("");
     fetchRadiographerBirthDates(radiographers.filter(u => u.isRadiographer).map(u => u.id)).then(data => {
       if (active) setReportOrderBirthDates(data);
-    }).catch(() => { if (active) setReportOrderError("年紀資料讀取失敗，可重開排序面板再試；仍可依年資與點值調整。"); });
+    }).catch(() => { if (active) setReportOrderError("年紀資料讀取失敗，可重新開啟參考面板再試；其餘資料仍可查看。"); });
     return () => { active = false; };
-  }, [showReportOrder, canEditTeachingAllocations, currentUser.id]);
+  }, [showReportOrder, showTalentContribution, canEditTeachingAllocations, currentUser.id]);
+  const trainingDaysText = (dates: Record<string, Set<string>> | undefined) => Object.entries(dates || {}).map(([category, dates]) => `${category}${dates.size}天`).join("、");
+  const contributionDays = (row: any) => !includeEstimation && estimationStartDate ? row.workedDaysSoFar || 0 : row.workDays || 0;
+  const talentRows = reportOrderRows.map(person => {
+    const matches = radiographers.filter(user => user.id === person.id && user.isRadiographer);
+    const row = workloadData.find(row => row.name === person.name);
+    const personalRange = matches.length === 1 ? matches[0].personalCycles?.[currentMonth] : undefined;
+    const from = selectedDate || personalRange?.startDate || generalDates[0] || `${currentMonth}-01`;
+    const to = selectedDate || personalRange?.endDate || reportOrderReferenceDate;
+    return { ...person, from, to, user: matches.length === 1 ? matches[0] : undefined, days: contributionDays(row || {}), teaching: trainingDaysText(row?.teachingDates), learning: trainingDaysText(row?.learningDates) };
+  });
+  const talentGradeLabels = useRadiographerGradeLabels(radiographers.filter(user => user.isRadiographer), currentUser, showTalentContribution, reportOrderReferenceDate);
   const updateReportOrder = (ids: string[]) => {
     if (!canEditTeachingAllocations) return;
     setReportOrders(previous => ({ ...previous, [reportOrderKey]: ids }));
@@ -2355,6 +2385,18 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
           birthDatesByUserId[user.id],
           reportReferenceDate,
         ) ?? "";
+      };
+      let gradeRecords: GradeSummaryRecord[] = [];
+      let gradeReadWarning = "";
+      try { gradeRecords = await fetchGradeSummary(exportedUsers.filter(user => user.isRadiographer && canReadGrades(currentUser, user.id)).map(user => user.id), currentUser.authUserId); }
+      catch (error) { gradeReadWarning = gradeError(error); }
+      const getGradeForName = (name: string) => {
+        const matches = exportedUsers.filter(user => user.name === name && user.isRadiographer);
+        if (matches.length !== 1) return "不適用／待核對人員";
+        if (!canReadGrades(currentUser, matches[0].id)) return "限本人／主管查看";
+        if (gradeReadWarning) return "核定資料未就緒";
+        const grade = effectiveGrade(gradeRecords, matches[0].id, reportReferenceDate);
+        return grade ? `T${grade.level}${grade.effective_date! > toLocalISOString(new Date()) ? "（預定）" : ""}` : "未核定";
       };
       const missingBirthDateNames = birthDateUsers
         .filter((user) => !birthDatesByUserId[user.id])
@@ -3078,7 +3120,48 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
         { width: 30 }, // 教學與學習
       ];
 
-      // --- 第四個工作表：個人專屬表單 (劉雅萍) ---
+      const getTenureForName = (name: string) => {
+        const matches = exportedUsers.filter(user => user.name === name);
+        return matches.length === 1 ? formatTenureOnDate(matches[0].hireDate, reportReferenceDate) : "";
+      };
+      const skillSnapshotDate = toLocalISOString(new Date());
+      const skillReportForName = (name: string) => {
+        const matches = exportedUsers.filter(user => user.name === name && user.isRadiographer);
+        return buildSkillReport(matches.length === 1 ? matches[0] : undefined);
+      };
+      [worksheet, worksheet2, worksheet3].forEach(sheet => {
+        addTenureColumn(sheet, getTenureForName);
+        addMonthlyReportColumn(sheet, 3, "已具備技能", name => skillReportForName(name)?.coverage || "—");
+        addMonthlyReportColumn(sheet, 4, "技能分布", name => skillReportForName(name)?.distribution || "—");
+        addMonthlyReportColumn(sheet, 5, "學習中技能", name => skillReportForName(name)?.learning || "—");
+        sheet.getColumn(4).width = 55;
+        sheet.getColumn(5).width = 28;
+        moveMonthlyNameFirst(sheet, 6);
+      });
+      const talentSheet = workbook.addWorksheet("職等與貢獻參考");
+      talentSheet.addRow(["職等參考與本期貢獻"]);
+      talentSheet.addRow([`工作量：${startDate}～${endDate}；年紀／年資／職等基準：${reportReferenceDate}；技能擷取：${skillSnapshotDate}（目前登錄，非歷史月底快照）；${includeEstimation ? "工作量含預估／採排定工作日" : "不含預估"}`]);
+      talentSheet.addRow(["姓名", "分類", "年紀", "年資", "已具備技能", "技能分布", "學習中技能", "核定職等", "工作量總單位", "計算工作日", "每工作日單位", "教學紀錄", "學習紀錄", "覆核說明"]);
+      [...summaryWorkloadData].sort(sortDesc).forEach(row => {
+        const skills = skillReportForName(row.name);
+        const units = reportPoints(row), days = contributionDays(row);
+        talentSheet.addRow([row.name, groups.find(group => group.id === groupAssignments[reportOrderId(row.name)])?.name || "未分類", getAgeForName(row.name), getTenureForName(row.name), skills?.coverage || "—", skills?.distribution || "—", skills?.learning || "—", getGradeForName(row.name), units, days, contributionPerDay(units, days), trainingDaysText(row.teachingDates), trainingDaysText(row.learningDates), "技能涵蓋不代表熟練；品質、leadership、配合與特殊貢獻待覆核；年紀不換算加分；未自動計算 PPF"]);
+      });
+      if (gradeReadWarning) { const warningRow = talentSheet.addRow([`職等欄未能載入：${gradeReadWarning}`]); talentSheet.mergeCells(warningRow.number, 1, warningRow.number, 14); }
+      talentSheet.mergeCells("A1:N1");
+      talentSheet.mergeCells("A2:N2");
+      talentSheet.columns = [14,16,8,12,14,55,28,12,18,14,18,30,30,60].map(width => ({ width }));
+      talentSheet.getColumn(11).numFmt = "0.0";
+      finalizeExcelWorksheet(talentSheet, { headerRows: [3], dataStartRow: 4, lastColumn: 14, freezeRows: 3, autoFilter: false });
+      emphasizeMonthlyNames(talentSheet, summaryWorkloadData.map(row => row.name));
+      talentSheet.getRow(3).eachCell((cell, col) => { cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: col <= 8 ? "FFE6ECF5" : "FFE1F0EA" } }; cell.font = { ...cell.font, bold: true, color: { argb: col <= 8 ? "FF17365D" : "FF226044" } }; });
+      const skillSheet = workbook.addWorksheet("技能明細");
+      const matrixPeople = [...summaryWorkloadData].sort(sortDesc).flatMap(row => {
+        const matches = exportedUsers.filter(user => user.name === row.name && user.isRadiographer);
+        return matches.length === 1 ? [{ name: row.name, group: groups.find(group => group.id === groupAssignments[matches[0].id])?.name || "未分類", user: matches[0] }] : [];
+      });
+      writeSkillReviewMatrix(skillSheet, matrixPeople, skillSnapshotDate, `${startDate}～${endDate}`);
+      // 個人工作表最後建立，固定排在所有月報與技能工作表之後。
       const liuyapingData = workloadData.find((r) => r.name === "劉雅萍");
       if (liuyapingData) {
         // 隱藏格線，讓整體看起來更像 Dashboard
@@ -3299,23 +3382,38 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
         });
       }
 
-      const getTenureForName = (name: string) => {
-        const matches = exportedUsers.filter(user => user.name === name);
-        return matches.length === 1 ? formatTenureOnDate(matches[0].hireDate, reportReferenceDate) : "";
-      };
-      [worksheet, worksheet2, worksheet3].forEach(sheet => addTenureColumn(sheet, getTenureForName));
-      finalizeExcelWorksheet(worksheet, { headerRows: [2, 3], dataStartRow: 4, lastColumn: 41, freezeRows: 3, autoFilter: false, alternatingRows: false });
-      finalizeExcelWorksheet(worksheet2, { headerRows: [], dataStartRow: 1, lastColumn: 8, freezeRows: 0, freezeColumns: 0, autoFilter: false, alternatingRows: false });
-      finalizeExcelWorksheet(worksheet3, { headerRows: [], dataStartRow: 1, lastColumn: 17, freezeRows: 0, freezeColumns: 0, autoFilter: false, alternatingRows: false });
+      [worksheet, worksheet2, worksheet3].forEach(sheet => {
+        const note = sheet.addRow([`技能擷取日期：${skillSnapshotDate}`]);
+        sheet.mergeCells(note.number, 1, note.number, sheet === worksheet ? 44 : sheet === worksheet2 ? 11 : 20);
+      });
+
+      finalizeExcelWorksheet(worksheet, { headerRows: [2, 3], dataStartRow: 4, lastColumn: 44, freezeRows: 3, autoFilter: false, alternatingRows: false });
+      finalizeExcelWorksheet(worksheet2, { headerRows: [], dataStartRow: 1, lastColumn: 11, freezeRows: 2, freezeColumns: 1, autoFilter: false, alternatingRows: false });
+      finalizeExcelWorksheet(worksheet3, { headerRows: [], dataStartRow: 1, lastColumn: 20, freezeRows: 2, freezeColumns: 1, autoFilter: false, alternatingRows: false });
+      [worksheet, worksheet2, worksheet3].forEach(sheet => emphasizeMonthlyNames(sheet, summaryWorkloadData.map(row => row.name)));
       const ws4 = workbook.getWorksheet("劉雅萍");
       if (ws4) finalizeExcelWorksheet(ws4, { headerRows: [], dataStartRow: 1, lastColumn: 6, freezeRows: 0, freezeColumns: 0, autoFilter: false, alternatingRows: false });
+      const reportNames = summaryWorkloadData.map(row => row.name);
+      optimizeMonthlyReadability(worksheet, { names: reportNames, headerRows: [2, 3], skillTextColumns: [5, 6] });
+      optimizeMonthlyReadability(worksheet2, { names: reportNames, skillTextColumns: [5, 6] });
+      optimizeMonthlyReadability(worksheet3, { names: reportNames, skillTextColumns: [5, 6] });
+      optimizeMonthlyReadability(talentSheet, { names: reportNames, headerRows: [3], skillTextColumns: [6, 7, 14] });
+      optimizeMonthlyReadability(skillSheet, { names: reportNames, headerRows: [3, 4] });
+      worksheet.getRow(3).height = Math.max(worksheet.getRow(3).height || 0, 44);
+      skillSheet.getRow(4).height = Math.max(skillSheet.getRow(4).height || 0, 44);
+      worksheet2.getColumn(2).width = 7;
+      worksheet2.getColumn(3).width = 11;
+      worksheet2.getColumn(4).width = 12;
+      worksheet2.getColumn(10).width = 14;
+      worksheet2.pageSetup.printTitlesRow = "2:2";
+      worksheet3.pageSetup.printTitlesRow = "2:2";
+      if (ws4) optimizeMonthlyReadability(ws4, { names: [] });
+      setMonthlyReportTitle(worksheet, `${y}年 ${mm}月放射師工作量統計`, `排班週期：${cycleText}（${dateRangeText}）`);
       const buffer = await workbook.xlsx.writeBuffer();
       downloadExcelBuffer(buffer, `放射師工作量統計_${currentMonth}.xlsx`);
-      if (missingBirthDateNames.length > 0) {
-        alert(
-          `Excel 已匯出；以下放射師尚未在人員管理設定出生年月日，年紀欄將留白：${missingBirthDateNames.join("、")}`,
-        );
-      }
+      const exportWarnings = [missingBirthDateNames.length ? `以下放射師尚未設定出生年月日，年紀欄留白：${missingBirthDateNames.join("、")}` : "", gradeReadWarning ? `核定職等資料未能載入：${gradeReadWarning}` : ""].filter(Boolean);
+      if (exportWarnings.length) alert(`Excel 已匯出。\n${exportWarnings.join("\n")}`);
+
     } catch (e: any) {
       console.error("Excel export failed", e);
       alert(`匯出 Excel 失敗: ${e.message}`);
@@ -3510,6 +3608,9 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
                   >
                     <FileSpreadsheet size={14} /> 月總匯出
                   </button>
+                  {canEditTeachingAllocations && <button type="button" onClick={() => setShowGradeManagement(v => !v)} className="rounded border border-violet-200 px-2.5 py-1 text-xs font-bold text-violet-800">職等資格／核定</button>}
+                  {canEditTeachingAllocations && <button type="button" onClick={() => setShowContributionTrial(v => !v)} className="rounded border border-teal-200 px-2.5 py-1 text-xs font-bold text-teal-800">貢獻紀錄／試算</button>}
+                  {canEditTeachingAllocations && <button type="button" onClick={() => setShowTalentContribution(v => !v)} className="rounded border border-sky-200 px-2.5 py-1 text-xs font-bold text-sky-800">職等／貢獻參考</button>}
                   {canEditTeachingAllocations && <button type="button" onClick={() => setShowReportOrder(v => !v)} className="px-2.5 py-1 text-xs font-bold text-teal-700 rounded border border-teal-200">月報排序微調{manualReportOrder.length ? "（已套用）" : ""}</button>}
                 </div>
 
@@ -3893,6 +3994,12 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
             </div>
           </div>
         </div>
+
+        {showTalentContribution && canEditTeachingAllocations && <TalentContribution rows={talentRows} date={toLocalISOString(new Date())} range={selectedDate || `${generalDates[0] || currentMonth}～${reportOrderReferenceDate}`} estimated={includeEstimation} error={reportOrderError} gradeLabels={talentGradeLabels} gradeAsOf={reportOrderReferenceDate} />}
+
+        {showContributionTrial && canEditTeachingAllocations && <ContributionTrialPanel key={`${currentUser.id}:${currentUser.authUserId}`} rows={talentRows} currentUser={currentUser} estimated={includeEstimation} workloadReady={trialWorkloadReady} />}
+
+        {showGradeManagement && canEditTeachingAllocations && <GradeManagement key={`${currentUser.id}:${currentUser.authUserId}`} people={radiographers} currentUser={currentUser} />}
 
         {/* Group Panel */}
         {showGroupPanel && (

@@ -28,8 +28,8 @@ export function compareTenureWorkload(aMonths: number | null, bMonths: number | 
   return years || bPoints - aPoints;
 }
 
-/** Insert after age, explicitly rebuilding merges because ExcelJS splice does not move merges reliably. */
-export function addTenureColumn(sheet: Worksheet, forName: (name: string) => string): void {
+/** Insert before the current name column, explicitly rebuilding merges because ExcelJS splice does not move merges reliably. */
+export function addMonthlyReportColumn(sheet: Worksheet, column: number, header: string, forName: (name: string) => string): void {
   const merges = (sheet.model.merges || []).map(range => {
     const cell = sheet.getCell(range.split(':')[0]);
     const model = cell.master;
@@ -37,10 +37,10 @@ export function addTenureColumn(sheet: Worksheet, forName: (name: string) => str
   });
   const values = Array.from({ length: sheet.rowCount }, (_, i) => {
     const row = sheet.getRow(i + 1);
-    return row.getCell(1).value === '年紀' ? '年資' : forName(String(row.getCell(2).value ?? ''));
+    return row.getCell(1).value === '年紀' ? header : forName(String(row.getCell(column).value ?? ''));
   });
   merges.forEach(({ range }) => sheet.unMergeCells(range));
-  sheet.spliceColumns(2, 0, values);
+  sheet.spliceColumns(column, 0, values);
   const colNumber = (label: string) => [...label].reduce((v, c) => v * 26 + c.charCodeAt(0) - 64, 0);
   const decode = (s: string) => {
     const [, col, row] = /^([A-Z]+)(\d+)$/.exec(s)!;
@@ -48,15 +48,19 @@ export function addTenureColumn(sheet: Worksheet, forName: (name: string) => str
   };
   merges.forEach(({ range, value }) => {
     const [a, b = a] = range.split(':').map(decode);
-    const from = a.col >= 2 ? a.col + 1 : a.col;
-    const to = b.col >= 2 ? b.col + 1 : b.col;
+    const from = a.col >= column ? a.col + 1 : a.col;
+    const to = b.col >= column ? b.col + 1 : b.col;
     sheet.mergeCells(a.row, from, b.row, to);
     sheet.getCell(a.row, from).value = value;
     // The age heading spans two rows in the detailed report.
-    if (a.col === 1 && b.col === 1 && value === '年紀') sheet.mergeCells(a.row, 2, b.row, 2);
+    if (a.col === 1 && b.col === 1 && value === '年紀') sheet.mergeCells(a.row, column, b.row, column);
   });
   sheet.eachRow(row => {
-    row.getCell(2).style = structuredClone(row.getCell(1).style);
+    row.getCell(column).style = structuredClone(row.getCell(1).style);
   });
-  sheet.getColumn(2).width = 15;
+  sheet.getColumn(column).width = 15;
+}
+
+export function addTenureColumn(sheet: Worksheet, forName: (name: string) => string): void {
+  addMonthlyReportColumn(sheet, 2, '年資', forName);
 }

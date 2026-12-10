@@ -27,3 +27,11 @@ describe('duration data access', () => {
   expect(result.rows).toHaveLength(1001);expect(result.days).toHaveLength(1);
  });
 });
+it('scopes matrix requests to visible people and omits unused timing scopes',async()=>{
+ mocks.getUser.mockResolvedValue({data:{user:{id:'expected'}},error:null});
+ const q:any={select:vi.fn(()=>q),gte:vi.fn(()=>q),lte:vi.fn(()=>q),order:vi.fn(()=>q),range:vi.fn(()=>q),in:vi.fn(()=>q),then:(resolve:any)=>Promise.resolve({data:[],error:null}).then(resolve)};
+ mocks.from.mockReturnValue(q);
+ await fetchExamDuration('2026-11-01','2026-11-30',undefined,'expected',{staffNames:['甲'],metricScopes:['item','flow','allocated','allocation_flow']});
+ expect(q.in).toHaveBeenCalledWith('radiographer_name',['甲']);
+ expect(q.in).toHaveBeenCalledWith('metric_scope',['item','flow','allocated','allocation_flow']);
+});
