@@ -1,3 +1,4 @@
+import {withHMRequiredTasks} from "./healthMgmtTasks";
 import { mergeStatisticsRanges, missingStatisticsRanges, type StatisticsRange } from "./statisticsCoverage";
 import { validatePreLeavePriority } from "./preLeavePriority";
 import {
@@ -415,12 +416,12 @@ class Store {
   private statisticsLoadQueue: Promise<void> = Promise.resolve();
   private statisticsSession = 0;
 
-  loadStatisticsRanges(kind: "radiographer" | "doctor", ranges: StatisticsRange[], force = false): Promise<void> {
+  loadStatisticsRanges(kind: "radiographer" | "doctor" | "healthMgmt", ranges: StatisticsRange[], force = false): Promise<void> {
     if (isDeveloperSandboxActive()) return Promise.resolve();
     const actor = this.currentUser;
     const session = this.statisticsSession;
     const identity = () => JSON.stringify([this.currentUser?.id, this.currentUser?.role,
-      [...(this.currentUser?.permissions || [])].sort(), this.currentUser?.isRadiographer]);
+      [...(this.currentUser?.permissions || [])].sort(), this.currentUser?.isRadiographer,this.currentUser?.isHealthMgmt,this.currentUser?.healthMgmtLocation]);
     const scope = identity();
     const key = `${session}:${scope}:${kind}`;
     const run = this.statisticsLoadQueue.catch(() => {}).then(async () => {
@@ -432,7 +433,9 @@ class Store {
       const privileged = [UserRole.SYSTEM_ADMIN, UserRole.SUPERVISOR, UserRole.SCHEDULER,
         UserRole.FINANCE, UserRole.PHYSICIAN_ADMIN].includes(actor!.role);
       const perms = actor!.permissions || [];
-      const allowed = kind === "doctor"
+      const allowed = kind === "healthMgmt"
+        ? actor!.role===UserRole.SYSTEM_ADMIN || [UserRole.HM_SUPERVISOR,UserRole.HM_STAFF].includes(actor!.role) || actor!.isHealthMgmt || perms.includes(PERMISSIONS.VIEW_HEALTH_MGMT) || perms.includes(PERMISSIONS.EDIT_HEALTH_MGMT)
+        : kind === "doctor"
         ? privileged || perms.includes(PERMISSIONS.VIEW_PHYSICIAN)
         : privileged || actor!.isRadiographer || perms.includes(PERMISSIONS.VIEW_STATS) ||
           perms.includes(PERMISSIONS.VIEW_DASHBOARD_STAFF) || perms.includes(PERMISSIONS.VIEW_DASHBOARD_STATION) ||
@@ -445,7 +448,7 @@ class Store {
       for (const range of gaps) {
         const { startDate, endDate } = range;
         const inRange = (row: { date: string }) => row.date >= startDate && row.date <= endDate;
-        const requests = [this.fetchDoctorShiftsByRange(startDate, endDate)];
+        const requests = [kind === "healthMgmt" ? this.fetchHealthMgmtShiftsByRange(startDate,endDate) : this.fetchDoctorShiftsByRange(startDate, endDate)];
         if (kind === "radiographer") requests.push(
           this.fetchShiftsByRange(startDate, endDate),
           this.fetchPaginated("leaves", q => q.gte("endDate", startDate).lte("startDate", endDate).order("id")),
@@ -457,7 +460,12 @@ class Store {
         if (failure) throw new Error(`班表資料未完整載入：${failure.error?.message || "請重試"}`);
         const parse = (rows: any[]) => rows.map(row => { const mapped = { ...row }; this.mapFromDbFields(mapped); return mapped; });
         const replace = <T extends { date: string }>(old: T[], rows: T[]) => [...old.filter(row => !inRange(row)), ...rows];
-        this.doctorShifts = replace(this.doctorShifts, parse(results[0].data));
+        if(kind === "healthMgmt") {
+          this.healthMgmtShifts=replace(this.healthMgmtShifts,parse(results[0].data).map(row=>{
+            const [task,location]=String(row.task||'').split('@@');
+            return {...row,task:task||undefined,location:location||row.location};
+          }));
+        } else this.doctorShifts = replace(this.doctorShifts, parse(results[0].data));
         if (kind === "radiographer") {
           this.shifts = replace(this.shifts, parse(results[1].data));
           const overlaps = (row: LeaveRequest) => row.endDate >= startDate && row.startDate <= endDate;
@@ -3508,35 +3516,25 @@ class Store {
   }
 
   getHealthMgmtTasks(location?: string): string[] {
-    const byLoc = this.settings.healthMgmtTasksByLocation;
-    if (location && byLoc && byLoc[location]) {
-      return byLoc[location];
-    }
-    // Fallback or aggregate
-    if (byLoc) {
-      const all = Object.values(byLoc).flat();
-      if (all.length > 0) return [...new Set(all)];
-    }
-    return (
-      this.settings.healthMgmtTasks || [
-        "主控",
-        "輔控",
-        "晚班",
-        "排班",
-        "call班",
-      ]
-    );
+    const byLoc=this.settings.healthMgmtTasksByLocation;
+    if(location&&byLoc?.[location])return withHMRequiredTasks(byLoc[location]);
+    const all=byLoc?Object.values(byLoc).flat():[];
+    return withHMRequiredTasks(all.length?all:this.settings.healthMgmtTasks||["主控","輔控","晚班","排班","call班"]);
   }
 
   async updateHealthMgmtTasks(tasks: string[], location?: string) {
-    if (location) {
-      if (!this.settings.healthMgmtTasksByLocation)
-        this.settings.healthMgmtTasksByLocation = {};
-      this.settings.healthMgmtTasksByLocation[location] = tasks;
-    } else {
-      this.settings.healthMgmtTasks = tasks;
+    const previous=this.settings.healthMgmtTasks;
+    const previousByLocation=this.settings.healthMgmtTasksByLocation;
+    const value=withHMRequiredTasks(tasks);
+    if(location)this.settings.healthMgmtTasksByLocation={...previousByLocation,[location]:value};
+    else this.settings.healthMgmtTasks=value;
+    const {error}=await this.saveSettings();
+    if(error){
+      this.settings.healthMgmtTasks=previous;
+      this.settings.healthMgmtTasksByLocation=previousByLocation;
+      this.notifyListeners();
+      throw new Error(`健管任務儲存失敗：${error.message}`);
     }
-    await this.saveSettings();
     this.notifyListeners();
   }
 

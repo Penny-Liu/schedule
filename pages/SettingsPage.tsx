@@ -324,15 +324,19 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser }) => {
     if (!newHmTask.trim()) return;
     if (hmTasks.includes(newHmTask.trim())) return;
     const updated = [...hmTasks, newHmTask.trim()];
-    setHmTasks(updated);
-    setNewHmTask("");
-    await db.updateHealthMgmtTasks(updated, hmLocation);
+    try {
+      await db.updateHealthMgmtTasks(updated, hmLocation);
+      setHmTasks(db.getHealthMgmtTasks(hmLocation));
+      setNewHmTask("");
+    } catch (error) { alert(error instanceof Error ? error.message : "健管任務儲存失敗"); }
   };
 
   const handleDeleteHmTask = async (name: string) => {
     const updated = hmTasks.filter((t) => t !== name);
-    setHmTasks(updated);
-    await db.updateHealthMgmtTasks(updated, hmLocation);
+    try {
+      await db.updateHealthMgmtTasks(updated, hmLocation);
+      setHmTasks(db.getHealthMgmtTasks(hmLocation));
+    } catch (error) { alert(error instanceof Error ? error.message : "健管任務儲存失敗"); }
   };
 
   const handleAddHmTime = async (e: React.FormEvent) => {
@@ -2125,6 +2129,8 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser }) => {
                       </span>
                       <button
                         type="button"
+                        disabled={task==="專案"}
+                        title={task==="專案"?"兩院共用固定任務":"刪除任務"}
                         onClick={() => handleDeleteHmTask(task)}
                         className="text-slate-300 hover:text-red-500 transition-colors opacity-0 group-hover:opacity-100"
                       >

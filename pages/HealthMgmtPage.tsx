@@ -1,8 +1,10 @@
 import { hmSpecialTaskLabel, compareHmProjectLast } from "../services/healthMgmtProject";
 import HealthMgmtCycleSettings from "../components/healthMgmt/HealthMgmtCycleSettings";
 import { fetchHMPersonalCycles } from "../services/healthMgmtPersonalCycleData";
-import { hmCampusCycles, hmCycleDates, resolveHMDefaultCycle, canManageHMStaff, type HMPersonalCycle } from "../services/healthMgmtPersonalCycles";
-import { calculateHMCycleStatistics } from "../services/healthMgmtCycleStatistics";
+import { hmCampusCycles, resolveHMDefaultCycle, canManageHMStaff, type HMPersonalCycle } from "../services/healthMgmtPersonalCycles";
+import { selectHMPeriodStaff, HM_DESIGNATION_ORDER as DESIGNATION_ORDER } from "../services/healthMgmtRoster";
+import { hmEditorCampus } from "../services/healthMgmtTasks";
+import { calculateHMCycleStatistics, type HMStatisticsScope } from "../services/healthMgmtCycleStatistics";
 import HealthMgmtLoad from '../components/healthMgmt/HealthMgmtLoad';
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import {
@@ -124,16 +126,18 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
   const [activeTab, setActiveTab] = useState<
     "schedule" | "today" | "staff" | "stats" | "anesthesia" | "station" | "cycles"
   >(section === "statistics" ? "stats" : "schedule");
+  const [hmStatsScope,setHmStatsScope]=useState<HMStatisticsScope>("person");
   const [personalCycles,setPersonalCycles]=useState<HMPersonalCycle[]>([]);
-  const [personalReady,setPersonalReady]=useState(false);
+  const [personalLoadedKey,setPersonalLoadedKey]=useState("");
+  const personalRequest=useRef(0);
   const [personalError,setPersonalError]=useState("");
   const autoCycleCampus=useRef("");
   const [todayDate, setTodayDate] = useState(new Date());
   const [currentDate, setCurrentDate] = useState(new Date());
 
   useEffect(() => {
-    db.loadDataForMonth(currentDate.getFullYear(), currentDate.getMonth() + 1);
-  }, [currentDate]);
+    if(section!=="statistics")void db.loadDataForMonth(currentDate.getFullYear(), currentDate.getMonth() + 1);
+  }, [currentDate,section]);
   useEffect(() => {
     if (activeTab === 'today') void db.loadDataForMonth(todayDate.getFullYear(), todayDate.getMonth() + 1);
   }, [activeTab, todayDate]);
@@ -331,116 +335,12 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
     return filteredHmCycles.find((c) => c.id === selectedCycleId);
   }, [selectedCycleId, filteredHmCycles]);
 
-  const DESIGNATION_ORDER: Record<string, number> = {
-    健管師: 1,
-    行政人員: 2,
-    營養師: 3,
-    醫檢師: 4,
-    藥師: 5,
-    麻護: 6,
-    醫務助理: 7,
-  };
-
-  // Filtered staff list based on reactive state and location
+  // Shared membership, employment-date filters and cycle order across all three views.
   const activeHealthMgmtStaff = useMemo(() => {
-    let staff = healthMgmtStaff.filter((s) => s.isActive !== false);
-
-    // Filter by hire/termination dates
-    const now = new Date();
-    let cycleStart: Date, cycleEnd: Date;
-
-    if (selectedCycleId === "month") {
-      // For monthly view, use the current month
-      cycleStart = new Date(
-        currentDate.getFullYear(),
-        currentDate.getMonth(),
-        1,
-      );
-      cycleEnd = new Date(
-        currentDate.getFullYear(),
-        currentDate.getMonth() + 1,
-        0,
-      );
-    } else if (currentCycle) {
-      // For cycle view, use cycle dates
-      cycleStart = new Date(currentCycle.startDate);
-      cycleEnd = new Date(currentCycle.endDate);
-    } else {
-      // Fallback to current month
-      cycleStart = new Date(now.getFullYear(), now.getMonth(), 1);
-      cycleEnd = new Date(now.getFullYear(), now.getMonth() + 1, 0);
-    }
-
-    const cycleStartStr = toLocalISOString(cycleStart);
-    const cycleEndStr = toLocalISOString(cycleEnd);
-
-    // Filter by location
-    if (currentUserLocation !== "全部") {
-      staff = staff.filter((s) => {
-        if (s.location === currentUserLocation || !s.location) return true;
-
-        // If their home location doesn't match, check if they have any shift in the current location during this cycle
-        const hasShiftInLocation = shifts.some(
-          (shift) =>
-            shift.userId === s.id &&
-            shift.location === currentUserLocation &&
-            shift.date >= cycleStartStr &&
-            shift.date <= cycleEndStr,
-        );
-        return hasShiftInLocation;
-      });
-    }
-
-    staff = staff.filter((s) => {
-      // Check hire date: staff should be hired before or on cycle end
-      if (s.hireDate) {
-        const hireDate = new Date(s.hireDate);
-        if (hireDate > cycleEnd) return false;
-      }
-
-      // Check termination date: staff should not be terminated before cycle start
-      if (s.terminationDate) {
-        const terminationDate = new Date(s.terminationDate);
-        if (terminationDate < cycleStart) return false;
-      }
-
-      return true;
-    });
-
-    // Per-cycle sorting priority
-    const staffOrder = currentCycle?.staffOrder || [];
-
-    return [...staff].sort((a, b) => {
-      // 1. Designation Order
-      const orderA = a.designation ? DESIGNATION_ORDER[a.designation] : 999;
-      const orderB = b.designation ? DESIGNATION_ORDER[b.designation] : 999;
-      if (orderA !== orderB) return orderA - orderB;
-
-      // 2. Cycle-specific or displayOrder
-      if (selectedCycleId !== "month" && staffOrder.length > 0) {
-        const idxA = staffOrder.indexOf(a.id);
-        const idxB = staffOrder.indexOf(b.id);
-        if (idxA !== -1 || idxB !== -1) {
-          if (idxA === -1) return 1;
-          if (idxB === -1) return -1;
-          if (idxA !== idxB) return idxA - idxB;
-        }
-      }
-
-      const finalOrderA = a.displayOrder ?? 999;
-      const finalOrderB = b.displayOrder ?? 999;
-      if (finalOrderA !== finalOrderB) return finalOrderA - finalOrderB;
-
-      return a.name.localeCompare(b.name);
-    });
-  }, [
-    healthMgmtStaff,
-    shifts,
-    currentUserLocation,
-    currentCycle,
-    selectedCycleId,
-    currentDate,
-  ]);
+    const start=currentCycle?.startDate||toLocalISOString(new Date(currentDate.getFullYear(),currentDate.getMonth(),1));
+    const end=currentCycle?.endDate||toLocalISOString(new Date(currentDate.getFullYear(),currentDate.getMonth()+1,0));
+    return selectHMPeriodStaff(healthMgmtStaff,shifts,currentUserLocation,start,end,currentCycle);
+  },[healthMgmtStaff,shifts,currentUserLocation,currentCycle,currentDate]);
 
   const managedHealthMgmtStaff=activeHealthMgmtStaff.filter(s=>currentUserLocation==="全部"||!s.location||s.location==="全部"||s.location===currentUserLocation);
   const activeAnesthesiaStaff = useMemo(() => {
@@ -484,7 +384,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
         // Auto-select current cycle if not already set or if it's 'month'
         const todayStr = toLocalISOString(new Date());
         const currentCycle = cycles.find(
-          (c) => todayStr >= c.startDate && todayStr <= c.endDate,
+          (c) => (currentUserLocation==="全部"||c.location===currentUserLocation)&&todayStr >= c.startDate && todayStr <= c.endDate,
         );
         if (currentCycle) {
           setSelectedCycleId(currentCycle.id);
@@ -532,16 +432,19 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
     return dates;
   }, [currentDate, selectedCycleId, currentCycle]);
 
-  const reloadPersonalCycles=async(signal?:AbortSignal)=>{
-    if(section!=="statistics"||!currentCycle||(currentUserLocation!=="北投"&&currentUserLocation!=="大直"))return;
-    setPersonalReady(false);setPersonalError("");
+  const personalDataKey=JSON.stringify([section,currentUser.id,currentUser.authUserId,currentUser.role,currentUser.permissions,currentUser.healthMgmtLocation,currentUserLocation,currentCycle?.id,dateRange[0],dateRange.at(-1)]);
+  const personalReady=personalLoadedKey===personalDataKey;
+  const reloadPersonalCycles=async(signal?:AbortSignal,force=true)=>{
+    if(section!=="statistics"||(currentUserLocation!=="北投"&&currentUserLocation!=="大直"))return;
+    const request=++personalRequest.current;
+    setPersonalLoadedKey("");setPersonalError("");
     try{
-      const records=await fetchHMPersonalCycles(currentUser,currentUserLocation,currentCycle.id,signal);
-      const months=new Set<string>();
-      for(const [start,end] of [[currentCycle.startDate,currentCycle.endDate],...records.map(r=>[r.start_date,r.end_date])])for(const date of hmCycleDates(start,end))months.add(date.slice(0,7));
-      for(const month of months){if(signal?.aborted)return;const [year,m]=month.split('-').map(Number);await db.loadDataForMonth(year,m,{requireComplete:true});}
-      if(!signal?.aborted){setPersonalCycles(records);setPersonalReady(true);}
-    }catch(e){if(!signal?.aborted){setPersonalError((e as Error).message);throw e;}}
+      const records=currentCycle?await fetchHMPersonalCycles(currentUser,currentUserLocation,currentCycle.id,signal):[];
+      const ranges=[{startDate:dateRange[0],endDate:dateRange.at(-1)!},...records.map(r=>({startDate:r.start_date,endDate:r.end_date}))];
+      if(signal?.aborted||request!==personalRequest.current)return;
+      await db.loadStatisticsRanges("healthMgmt",ranges,force);
+      if(!signal?.aborted&&request===personalRequest.current){setPersonalCycles(records);setPersonalLoadedKey(personalDataKey);}
+    }catch(e){if(!signal?.aborted&&request===personalRequest.current){setPersonalError((e as Error).message);throw e;}}
   };
   useEffect(()=>{
     if(section!=="statistics"||(currentUserLocation!=="北投"&&currentUserLocation!=="大直"))return;
@@ -554,10 +457,10 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
     setSelectedCycleId(cycle.id);
   },[section,currentUserLocation,hmCycles]);
   useEffect(()=>{
-    const controller=new AbortController();setPersonalCycles([]);setPersonalReady(false);setPersonalError("");
-    void reloadPersonalCycles(controller.signal).catch(()=>{});
-    return()=>controller.abort();
-  },[section,currentUserLocation,currentCycle?.id,currentCycle?.startDate,currentCycle?.endDate,currentUser.authUserId]);
+    const controller=new AbortController();setPersonalCycles([]);setPersonalLoadedKey("");setPersonalError("");
+    void reloadPersonalCycles(controller.signal,false).catch(()=>{});
+    return()=>{controller.abort();personalRequest.current++;};
+  },[personalDataKey]);
 
   const geneHFrom=activeTab==='today'?toLocalISOString(todayDate):dateRange[0];
   const geneHTo=activeTab==='today'?toLocalISOString(todayDate):dateRange[dateRange.length-1];
@@ -678,9 +581,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
               .map((t) => t.trim())
               .filter(Boolean);
             // Get the relevant tasks for this user's location to correctly identify presets
-            const userLoc =
-              healthMgmtStaff.find((s) => s.id === userId)?.location ||
-              currentUserLocation;
+            const userLoc = hmEditorCampus(existing.location,currentUserLocation,healthMgmtStaff.find((s) => s.id === userId)?.location);
             const currentLocTasks = db.getHealthMgmtTasks(userLoc);
 
             const presets = parts.filter((p) => currentLocTasks.includes(p));
@@ -812,35 +713,38 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
   };
 
   const handleExportStats = async () => {
-    if(section==="statistics"&&selectedCycleId!=="month"&&!personalReady){alert("請先完成個人週期與排班資料讀取");return;}
+    if(section==="statistics"&&!personalReady){alert("請先完成個人週期與排班資料讀取");return;}
     const ExcelJS = await loadExcelJS();
     const label =
       selectedCycleId === "month"
         ? toLocalISOString(currentDate).substring(0, 7)
         : currentCycle?.name || "週期統計";
 
-    const rangeStr = `${dateRange[0]} ~ ${dateRange[dateRange.length - 1]} (共 ${dateRange.length} 天)`;
+    const rangeStr = `${dateRange[0]} ~ ${dateRange[dateRange.length - 1]} (共 ${dateRange.length} 天)；${hmStatsScope==="person"?"所屬人員含跨院，支援者僅本院":"僅計本院"}`;
 
     const workbook = new ExcelJS.Workbook();
     const ws = workbook.addWorksheet("健管排班統計");
     initializeExcelWorkbook(workbook, `健管排班統計 ${rangeStr}`);
 
-    styleExcelTitle(ws, "健管排班統計", 12 + hmStations.length);
+    styleExcelTitle(ws, "健管排班統計", 16 + hmStations.length);
     const titleRow = ws.addRow([`統計區間：${rangeStr}`]);
     titleRow.font = {
       name: "微軟正黑體",
       italic: true,
       color: { argb: "FF475569" },
     };
-    ws.mergeCells(2, 1, 2, 12 + hmStations.length);
+    ws.mergeCells(2, 1, 2, 16 + hmStations.length);
 
     // Header row
     const headers = [
       "姓名",
+      "所屬院區",
       "週期開始",
       "週期結束",
       "備註",
       "上班天數",
+      "北投天數",
+      "大直天數",
       "平日",
       "假日班",
       "主控",
@@ -848,6 +752,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
       "晚班",
       "call班",
       "排班",
+      "外流動",
       ...hmStations,
     ];
     const headerRow = ws.addRow(headers);
@@ -863,8 +768,8 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
     });
 
     // Data rows
-    stats.forEach(({staff,counts,total,weekday,holidayCount,roleCounts,effective}) => {
-      const row=ws.addRow([staff.name,effective.startDate,effective.endDate,effective.memo,total,weekday,holidayCount,roleCounts["主控"],roleCounts["輔控"],roleCounts["晚班"],roleCounts["call班"],roleCounts["排班"],...hmStations.map(st=>counts[st]||0)]);
+    stats.forEach(({staff,counts,total,weekday,holidayCount,roleCounts,campusCounts,effective}) => {
+      const row=ws.addRow([staff.name,staff.location||"未設定",effective.startDate,effective.endDate,[effective.memo,campusCounts["未指定"]?`院區待確認：${campusCounts["未指定"]}天`:""].filter(Boolean).join("；"),total,campusCounts["北投"],campusCounts["大直"],weekday,holidayCount,roleCounts["主控"],roleCounts["輔控"],roleCounts["晚班"],roleCounts["call班"],roleCounts["排班"],roleCounts["外流動"],...hmStations.map(st=>counts[st]||0)]);
       row.alignment={horizontal:"center"};row.getCell(1).alignment={horizontal:"left"};
     });
 
@@ -1062,11 +967,8 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
   };
 
   const stats = useMemo(() => {
-    const staff=section==="statistics"&&currentCycle
-      ?healthMgmtStaff.filter(s=>s.isActive!==false&&(!s.location||s.location==="全部"||s.location===currentUserLocation||shifts.some(shift=>shift.userId===s.id&&shift.location===currentUserLocation&&shift.date>=currentCycle.startDate&&shift.date<=currentCycle.endDate)))
-      :activeHealthMgmtStaff;
-    return calculateHMCycleStatistics(staff,shifts,hmStations,holidays,dateRange,currentUserLocation,section==="statistics"?currentCycle:undefined,personalCycles);
-  },[section,healthMgmtStaff,activeHealthMgmtStaff,shifts,hmStations,holidays,dateRange,currentUserLocation,currentCycle,personalCycles]);
+    return calculateHMCycleStatistics(healthMgmtStaff,shifts,hmStations,holidays,dateRange,currentUserLocation,section==="statistics"?currentCycle:undefined,personalCycles,hmStatsScope);
+  },[healthMgmtStaff,shifts,hmStations,holidays,dateRange,currentUserLocation,currentCycle,personalCycles,hmStatsScope,section]);
 
   const getDesignationByStaffId = (staffId: string) => {
     const staff = healthMgmtStaff.find((s) => s.id === staffId);
@@ -2067,7 +1969,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
           {personalError&&<p role="alert" className="p-3 bg-red-50 text-red-700">{personalError}</p>}
           {currentCycle&&!personalReady&&!personalError&&<p className="p-3">個人週期與排班資料讀取中…</p>}
           <HealthMgmtCycleSettings user={currentUser} campus={currentUserLocation} cycles={hmCycles} cycleId={selectedCycleId} onCycleChange={setSelectedCycleId} staff={healthMgmtStaff} records={personalCycles} ready={personalReady} refresh={()=>reloadPersonalCycles()}/>
-        </>:activeTab==="stats"&&selectedCycleId!=="month"&&!personalReady?<div className="p-6 bg-white rounded-xl"><p role="status">{personalError||"個人週期與排班資料讀取中…"}</p>{personalError&&<button type="button" onClick={()=>void reloadPersonalCycles().catch(()=>{})} className="border rounded px-3 py-2 mt-3">重新讀取</button>}<button type="button" onClick={()=>setActiveTab("cycles")} className="border rounded px-3 py-2 mt-3 ml-2">管理週期</button></div>:activeTab === "anesthesia" ? (
+        </>:activeTab === "anesthesia" ? (
           <div className="flex-1 flex flex-col gap-6 overflow-y-auto pr-2 pb-20 min-h-0">
             {/* Anesthesia Schedule Grid */}
             <div className="bg-white rounded-xl shadow-sm border border-gray-100 flex flex-col overflow-hidden max-h-[65vh]">
@@ -3649,11 +3551,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                         </label>
                         <div className="flex flex-wrap gap-1.5 p-1 max-h-[300px] overflow-y-auto custom-scrollbar">
                           {(selectedCell
-                            ? db.getHealthMgmtStations(
-                                healthMgmtStaff.find(
-                                  (s) => s.id === selectedCell.userId,
-                                )?.location || currentUserLocation,
-                              )
+                            ? db.getHealthMgmtStations(hmEditorCampus(editingShiftLocation,currentUserLocation,healthMgmtStaff.find(s=>s.id===selectedCell.userId)?.location))
                             : hmStations
                           ).map((st) => (
                             <button
@@ -3752,11 +3650,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                             </label>
                             <div className="flex flex-wrap gap-1.5 p-1 max-h-[300px] overflow-y-auto custom-scrollbar">
                               {(selectedCell
-                                ? db.getHealthMgmtTasks(
-                                    healthMgmtStaff.find(
-                                      (s) => s.id === selectedCell.userId,
-                                    )?.location || currentUserLocation,
-                                  )
+                                ? [...new Set([...db.getHealthMgmtTasks(hmEditorCampus(editingShiftLocation,currentUserLocation,healthMgmtStaff.find(s=>s.id===selectedCell.userId)?.location)),...editingShiftSubTask])]
                                 : hmTasks
                               ).map((tk) => (
                                 <button
@@ -3825,11 +3719,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                             </label>
                             <div className="flex flex-wrap gap-1.5 p-1 mb-2">
                               {(selectedCell
-                                ? db.getHealthMgmtTimes(
-                                    healthMgmtStaff.find(
-                                      (s) => s.id === selectedCell.userId,
-                                    )?.location || currentUserLocation,
-                                  )
+                                ? db.getHealthMgmtTimes(hmEditorCampus(editingShiftLocation,currentUserLocation,healthMgmtStaff.find(s=>s.id===selectedCell.userId)?.location))
                                 : hmTimes
                               ).map((time) => (
                                 <button
@@ -4095,14 +3985,19 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
               </div>
               <button
                 onClick={handleExportStats}
+                disabled={!personalReady}
                 className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg text-sm font-bold flex items-center gap-2 shadow-sm transition-colors"
               >
                 <FileSpreadsheet size={16} /> 匯出 Excel
               </button>
             </div>
 
-            <div className="flex flex-wrap items-center gap-3 mb-4"><label className="text-sm">統計週期 <select aria-label="健管統計週期" value={selectedCycleId} onChange={e=>setSelectedCycleId(e.target.value)} className="border rounded p-2"><option value="month">月曆月份（不套用個人週期）</option>{filteredHmCycles.filter(c=>c.location===currentUserLocation).map(c=><option key={c.id} value={c.id}>{c.name}（{c.startDate}～{c.endDate}）</option>)}</select></label>{selectedCycleId==="month"&&<input aria-label="健管統計月份" type="month" value={toLocalISOString(currentDate).slice(0,7)} onChange={e=>{if(e.target.value)setCurrentDate(new Date(e.target.value+'-01T12:00:00'));}} className="border rounded p-2"/>}<button type="button" onClick={()=>setActiveTab("cycles")} className="text-teal-700 text-sm underline">設定院區預設與個人週期</button>{selectedCycleId!=="month"&&<button type="button" onClick={()=>void reloadPersonalCycles().catch(()=>{})} className="text-teal-700 text-sm underline">重新讀取週期</button>}</div>
-            <div className="overflow-x-auto">
+            <div className="flex flex-wrap items-center gap-3 mb-4"><label className="text-sm">統計週期 <select aria-label="健管統計週期" value={selectedCycleId} onChange={e=>setSelectedCycleId(e.target.value)} className="border rounded p-2"><option value="month">月曆月份（不套用個人週期）</option>{filteredHmCycles.filter(c=>c.location===currentUserLocation).map(c=><option key={c.id} value={c.id}>{c.name}（{c.startDate}～{c.endDate}）</option>)}</select></label>{selectedCycleId==="month"&&<input aria-label="健管統計月份" type="month" value={toLocalISOString(currentDate).slice(0,7)} onChange={e=>{if(e.target.value)setCurrentDate(new Date(e.target.value+'-01T12:00:00'));}} className="border rounded p-2"/>}<button type="button" onClick={()=>setActiveTab("cycles")} className="text-teal-700 text-sm underline">設定院區預設與個人週期</button><button type="button" onClick={()=>void reloadPersonalCycles().catch(()=>{})} className="text-teal-700 text-sm underline">重新讀取班表與週期</button></div>
+            <div className="mb-4 rounded-xl border border-teal-100 bg-teal-50 p-3 text-sm text-teal-900">
+              <label className="font-bold">計算範圍 <select aria-label="健管統計計算範圍" value={hmStatsScope} onChange={e=>setHmStatsScope(e.target.value as HMStatisticsScope)} className="ml-2 rounded border bg-white p-2"><option value="person">所屬人員完整天數（含跨院）</option><option value="campus">僅計本院工作量</option></select></label>
+              <p className="mt-2 text-xs">所屬院區依健管人員管理設定，與當日工作地點分開。完整天數依所選院區的個人週期合計北投／大直班表，同一天只算一次；外院支援者僅計本院。外流動合併前流／後流，不含內視鏡崗位的流動。</p>
+            </div>
+            {!personalReady?<div className="rounded-xl border p-4"><p role="status">{personalError||"個人週期與排班資料讀取中…"}</p>{personalError&&<button type="button" onClick={()=>void reloadPersonalCycles().catch(()=>{})} className="mt-3 rounded border px-3 py-2">重新讀取</button>}</div>:<div className="overflow-x-auto">
               <table className="w-full text-sm">
                 <thead>
                   <tr className="bg-slate-50 text-slate-500 border-b border-slate-100">
@@ -4112,10 +4007,11 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                     <th className="p-4 text-left font-bold text-slate-500">
                       身份
                     </th>
-                    <th className="p-4 text-left font-bold">統計週期／天數</th><th className="p-4 text-left font-bold">備註</th>
+                    <th className="p-4 text-left font-bold">所屬院區</th><th className="p-4 text-left font-bold">統計週期／天數</th><th className="p-4 text-left font-bold">備註</th>
                     <th className="p-4 text-center font-bold text-teal-600">
                       上班
                     </th>
+                    <th className="p-4 text-center font-bold">北投天數</th><th className="p-4 text-center font-bold">大直天數</th>
                     <th className="p-4 text-center font-bold text-blue-600">
                       平日
                     </th>
@@ -4137,6 +4033,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                     <th className="p-4 text-center font-bold text-violet-600">
                       排班
                     </th>
+                    <th className="p-4 text-center font-bold text-teal-700">外流動</th>
                     {hmStations.map((st) => (
                       <th key={st} className="p-4 text-center font-bold">
                         {st}
@@ -4153,6 +4050,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                       weekday,
                       holidayCount,
                       roleCounts,
+                      campusCounts,
                       effective,
                     }) => (
                       <tr
@@ -4165,12 +4063,14 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                         <td className="p-4 text-slate-500 font-medium">
                           {staff.designation || "-"}
                         </td>
-                        <td className="p-4 text-xs whitespace-nowrap">{effective.startDate}～{effective.endDate}<span className="block text-teal-700">{effective.dates.length} 天・{effective.customized?"個人調整":"預設週期"}</span></td><td className="p-4 text-xs">{effective.memo||"—"}</td>
+                        <td className="p-4 text-xs whitespace-nowrap">{staff.location||"未設定"}{staff.location&&staff.location!==currentUserLocation&&staff.location!=="全部"&&<span className="block text-amber-700">跨院支援</span>}</td>
+                        <td className="p-4 text-xs whitespace-nowrap">{effective.startDate}～{effective.endDate}<span className="block text-teal-700">{effective.dates.length} 天・{effective.customized?"個人調整":"預設週期"}</span></td><td className="p-4 text-xs">{effective.memo||"—"}{campusCounts["未指定"]>0&&<span className="block text-amber-700">院區待確認：{campusCounts["未指定"]}天</span>}</td>
                         <td className="p-4 text-center">
                           <span className="font-extrabold text-teal-700 bg-teal-50 px-3 py-1.5 rounded-lg border border-teal-100">
                             {total}
                           </span>
                         </td>
+                        <td className="p-4 text-center">{campusCounts["北投"]||"-"}</td><td className="p-4 text-center">{campusCounts["大直"]||"-"}</td>
                         <td className="p-4 text-center">
                           <span className="font-bold text-blue-700 bg-blue-50 px-2.5 py-1 rounded-md">
                             {weekday}
@@ -4194,6 +4094,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                         <td className="p-4 text-center font-bold text-slate-700">
                           {roleCounts?.["排班"] || "-"}
                         </td>
+                        <td className="p-4 text-center font-bold text-teal-700">{roleCounts["外流動"]||"-"}</td>
                         {hmStations.map((st) => (
                           <td
                             key={st}
@@ -4213,7 +4114,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                   )}
                 </tbody>
               </table>
-            </div>
+            </div>}
           </div>
         ) : (
           /* Staff Management Tab */
@@ -4379,6 +4280,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                 </div>
               </form>
 
+              <p className="mb-4 text-xs text-slate-600">人員所屬院區是固定歸屬；跨院支援請在當天班表設定工作地點。大直同仁到北投做專案，所屬院區仍維持大直。</p>
               {error && (
                 <div className="text-red-500 text-sm font-bold mb-4 p-3 bg-red-50 rounded-lg border border-red-100">
                   {error}
