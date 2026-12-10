@@ -18,7 +18,7 @@ export function hmProjectStaffForDate(date: string, shifts: HealthMgmtShift[], s
   const person=people.get(shift.userId);
   if(!person || person.hireDate && date<person.hireDate || person.terminationDate && date>person.terminationDate || person.isActive===false && !person.terminationDate)continue;
   const entry=found.get(person.id)||{id:person.id,name:person.name,locations:[],order:person.displayOrder??999};
-  const location=shift.location||person.location||'北投';
+  const location=shift.location||(['北投','大直'].includes(person.location||'')?person.location!:'未指定');
   if(!entry.locations.includes(location))entry.locations.push(location);
   found.set(person.id,entry);
  }
