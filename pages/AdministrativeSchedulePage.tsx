@@ -1,3 +1,4 @@
+import {usePageRecovery} from "../hooks/usePageRecovery";
 import React, { useState, useMemo, useEffect, useRef } from "react";
 import { supabase } from "../services/supabaseClient";
 import { AdministrativeCategory, PERMISSIONS, UserRole, DateEventType } from "../types";
@@ -105,14 +106,17 @@ const AdministrativeSchedulePage: React.FC<AdministrativeSchedulePageProps> = ({
   const [currentDate, setCurrentDate] = useState(new Date());
 
   useEffect(() => {
-    db.loadDataForMonth(currentDate.getFullYear(), currentDate.getMonth() + 1);
+    db.loadDataForMonth(currentDate.getFullYear(), currentDate.getMonth() + 1).catch(()=>{});
   }, [currentDate]);
   const [shifts, setShifts] = useState<AdministrativeShift[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [showConfirmModal, setShowConfirmModal] = useState(false);
   const [confirmAction, setConfirmAction] = useState<() => void>(() => {});
+  const shiftRead=useRef(0),staffRead=useRef(0);
   const [isDirty, setIsDirty] = useState(false);
+  usePageRecovery(async()=>{await Promise.all([loadShifts(),loadStaff()]);},()=>!isDirty);
+  useEffect(()=>{if(!isDirty&&db.getPageRecoveryStatus().blocked&&db.getPageRecoveryStatus().error.includes('未儲存'))void db.requestPageRecovery('manual');},[isDirty]);
   const [holidays, setHolidays] = useState(() => db.getHolidays());
 
   // 人員管理相關狀態
@@ -195,11 +199,12 @@ const AdministrativeSchedulePage: React.FC<AdministrativeSchedulePageProps> = ({
 
   // 載入排班資料
   useEffect(() => {
-    loadShifts();
-    loadStaff();
+    void loadShifts().catch(error=>console.error(error));
+    void loadStaff().catch(error=>console.error(error));
   }, [currentDate]);
 
   const loadStaff = async () => {
+    const request=++staffRead.current,epoch=db.getPageReadEpoch();
     let query = supabase
       .from("administrative_staff")
       .select("id, name, category, is_active, scheduling_paused")
@@ -208,10 +213,13 @@ const AdministrativeSchedulePage: React.FC<AdministrativeSchedulePageProps> = ({
       query = query.in("category", categories);
     }
     const { data, error } = await query;
-    if (!error && data) setStaffList(data);
+    if(request!==staffRead.current||epoch!==db.getPageReadEpoch())return;
+    if(error)throw error;
+    if(data)setStaffList(data);
   };
 
   const loadShifts = async () => {
+    const request=++shiftRead.current,epoch=db.getPageReadEpoch();
     const startDate = new Date(
       currentDate.getFullYear(),
       currentDate.getMonth(),
@@ -235,11 +243,12 @@ const AdministrativeSchedulePage: React.FC<AdministrativeSchedulePageProps> = ({
 
       const { data, error } = await query;
 
+      if(request!==shiftRead.current||epoch!==db.getPageReadEpoch())return;
       if (error) throw error;
       setShifts((data || []).map(mapShiftFromDb));
       setIsDirty(false);
     } catch (error) {
-      console.error("載入排班資料失敗:", error);
+      console.error("載入排班資料失敗:", error);throw error;
     }
   };
 

@@ -1,0 +1,19 @@
+import {describe,it,expect} from 'vitest';
+import {pageRealtimeTables} from './realtimeScope';
+import {UserRole,PERMISSIONS,type User} from '../types';
+const admin={id:'a',role:UserRole.SYSTEM_ADMIN,permissions:[]} as User;
+describe('page-specific realtime tables',()=>{
+ it('subscribes HM screens without streaming doctors, workload details or operation logs',()=>{
+  const tables=pageRealtimeTables(admin,'health_mgmt');expect(tables).toContain('health_mgmt_shifts');expect(tables).toContain('health_mgmt_staff');
+  for(const table of ['doctor_shifts','doctors','operation_logs','users','radiographer_daily_workload','gene_appointments'])expect(tables).not.toContain(table);
+ });
+ it('keeps required cross-department support for physician views',()=>{
+  expect(pageRealtimeTables(admin,'physician_schedule')).toEqual(expect.arrayContaining(['doctors','doctor_shifts','shifts','health_mgmt_staff','health_mgmt_shifts']));
+ });
+ it('limits booking and administrative subscriptions to their own visible pages and permissions',()=>{
+  expect(pageRealtimeTables(admin,'meeting_room')).toContain('meeting_room_bookings');expect(pageRealtimeTables(admin,'settings')).not.toContain('meeting_room_bookings');
+  const viewer={id:'v',role:UserRole.VIEWER,permissions:[]} as User;
+  expect(pageRealtimeTables(viewer,'administrative_schedule')).not.toContain('administrative_shifts');
+  expect(pageRealtimeTables({...viewer,permissions:[PERMISSIONS.VIEW_ADMINISTRATIVE]},'administrative_schedule')).toContain('administrative_shifts');
+ });
+});

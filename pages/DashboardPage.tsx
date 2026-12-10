@@ -85,7 +85,7 @@ import { DailyStatsRows } from "../components/dashboard/DailyStatsRows";
 import { isUserOnEmploymentPause, toLocalISOString } from "../services/utils";
 import { getRadiographerCycleMonthKey } from "../services/radiographerCycleDates";
 import { getConsecutiveWorkCheckDates, getConsecutiveWorkWarnings } from "../services/radiographerConsecutiveWork";
-import { mergeStatisticsRanges } from "../services/statisticsCoverage";
+import { getPersonalStatisticsRanges } from "../services/statisticsCoverage";
 import { loadChineseFontToDoc } from "../services/pdfUtils";
 import {
   getAutomaticRadiographerWorkTime,
@@ -390,7 +390,7 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
   const [currentDate, setCurrentDate] = useState(new Date());
 
   useEffect(() => {
-    db.loadDataForMonth(currentDate.getFullYear(), currentDate.getMonth() + 1);
+    db.loadDataForMonth(currentDate.getFullYear(), currentDate.getMonth() + 1).catch(()=>{});
   }, [currentDate]);
 
   // --- Cycle Selection Logic ---
@@ -779,8 +779,10 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
     viewMode,
   ]);
 
+  useEffect(()=>{if(dateRange.length)void db.loadPageDateRange(dateRange[0],dateRange[dateRange.length-1]).catch(()=>{});},[dateRange[0],dateRange[dateRange.length-1]]);
+
   const workCheckDates = getConsecutiveWorkCheckDates(dateRange);
-  const workCheckMonthsKey = JSON.stringify(mergeStatisticsRanges(workCheckDates.map(date => ({ startDate: date, endDate: date }))));
+  const workCheckMonthsKey = JSON.stringify(getPersonalStatisticsRanges({startDate:workCheckDates[0],endDate:workCheckDates[workCheckDates.length-1]},currentCycle?cycleMonthKey:null,allRadiographers));
   const [loadedWorkCheckMonths, setLoadedWorkCheckMonths] = useState("");
   const [workCheckError, setWorkCheckError] = useState(false);
   useEffect(() => {
@@ -993,6 +995,7 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
   };
 
   const handleExportExcel = async () => {
+    if(loadedWorkCheckMonths!==workCheckMonthsKey){alert("個人週期班表尚未完整載入，請完成讀取後再匯出。");return;}
     setIsExporting(true);
     try {
       const ExcelJS = await loadExcelJS();
@@ -1733,6 +1736,7 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
   };
 
   const handleExportPDF = async (e?: React.MouseEvent) => {
+    if(loadedWorkCheckMonths!==workCheckMonthsKey){alert("個人週期班表尚未完整載入，請完成讀取後再匯出。");return;}
     if (e) e.preventDefault();
     setIsExporting(true);
     try {
@@ -5739,7 +5743,7 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
                                   : undefined
                               }
                             >
-                              {workDaysCount}
+                              {loadedWorkCheckMonths===workCheckMonthsKey?workDaysCount:"—"}
                             </div>
                           </td>
                           {dateRange.map((date) => {

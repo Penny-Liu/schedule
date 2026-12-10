@@ -1,3 +1,4 @@
+import {usePageRecovery} from "../hooks/usePageRecovery";
 import { hmSpecialTaskLabel, compareHmProjectLast } from "../services/healthMgmtProject";
 import HealthMgmtCycleSettings from "../components/healthMgmt/HealthMgmtCycleSettings";
 import { fetchHMPersonalCycles } from "../services/healthMgmtPersonalCycleData";
@@ -136,10 +137,10 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
   const [currentDate, setCurrentDate] = useState(new Date());
 
   useEffect(() => {
-    if(section!=="statistics")void db.loadDataForMonth(currentDate.getFullYear(), currentDate.getMonth() + 1);
+    if(section!=="statistics")void db.loadDataForMonth(currentDate.getFullYear(), currentDate.getMonth() + 1).catch(()=>{});
   }, [currentDate,section]);
   useEffect(() => {
-    if (activeTab === 'today') void db.loadDataForMonth(todayDate.getFullYear(), todayDate.getMonth() + 1);
+    if (activeTab === 'today') void db.loadDataForMonth(todayDate.getFullYear(), todayDate.getMonth() + 1).catch(()=>{});
   }, [activeTab, todayDate]);
   const [shifts, setShifts] = useState<HealthMgmtShift[]>([]);
   const [hmStations, setHmStations] = useState<string[]>(
@@ -432,6 +433,8 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
     return dates;
   }, [currentDate, selectedCycleId, currentCycle]);
 
+  useEffect(()=>{if(section==="schedule"&&dateRange.length)void db.loadPageDateRange(dateRange[0],dateRange[dateRange.length-1]).catch(()=>{});},[section,dateRange[0],dateRange[dateRange.length-1]]);
+
   const personalDataKey=JSON.stringify([section,currentUser.id,currentUser.authUserId,currentUser.role,currentUser.permissions,currentUser.healthMgmtLocation,currentUserLocation,currentCycle?.id,dateRange[0],dateRange.at(-1)]);
   const personalReady=personalLoadedKey===personalDataKey;
   const reloadPersonalCycles=async(signal?:AbortSignal,force=true)=>{
@@ -446,6 +449,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
       if(!signal?.aborted&&request===personalRequest.current){setPersonalCycles(records);setPersonalLoadedKey(personalDataKey);}
     }catch(e){if(!signal?.aborted&&request===personalRequest.current){setPersonalError((e as Error).message);throw e;}}
   };
+  usePageRecovery(()=>section==='statistics'?reloadPersonalCycles(undefined,false):Promise.resolve());
   useEffect(()=>{
     if(section!=="statistics"||(currentUserLocation!=="北投"&&currentUserLocation!=="大直"))return;
     if(autoCycleCampus.current===currentUserLocation)return;
@@ -468,15 +472,19 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
   const geneHReady=geneHLoadedKey===geneHKey;
   useEffect(()=>{
     let active=true,generation=0;const controller=new AbortController();setGeneHLoadedKey('');setGeneHShifts([]);
-    const reload=async()=>{
+    let pending:Promise<void>|null=null,pendingEpoch=-1;
+    const reload=()=>{
+      const epoch=db.getPageReadEpoch();if(pending&&pendingEpoch===epoch)return pending;pendingEpoch=epoch;
       const request=++generation;
+      pending=(async()=>{
       try{const {data,error}=await supabase.from('administrative_shifts').select('*').eq('category','H班').gte('date',geneHFrom).lte('date',geneHTo).abortSignal(controller.signal);
-        if(!active||request!==generation)return;
-        if(error){setGeneHLoadedKey('');return;}setGeneHShifts(data||[]);setGeneHLoadedKey(geneHKey);
-      }catch{if(active&&request===generation)setGeneHLoadedKey('');}
+        if(!active||request!==generation||epoch!==db.getPageReadEpoch())return;
+        if(error){setGeneHLoadedKey('');throw new Error(error.message);}setGeneHShifts(data||[]);setGeneHLoadedKey(geneHKey);
+      }catch(error){if(active&&request===generation&&epoch===db.getPageReadEpoch()){setGeneHLoadedKey('');throw error;}}
+      })().finally(()=>{if(pendingEpoch===epoch)pending=null;});return pending;
     };
-    void reload();window.addEventListener('focus',reload);
-    return()=>{active=false;controller.abort();window.removeEventListener('focus',reload);};
+    void reload().catch(()=>{});const unregister=db.registerPageRefresher(reload);
+    return()=>{active=false;controller.abort();unregister();};
   },[geneHFrom,geneHTo,geneHKey]);
 
   const handleUpdateShift = async (

@@ -1,3 +1,5 @@
+import {bindPageLifecycle} from "./services/pageLifecycle";
+import {dataUserKey,landingPage} from "./services/pageDataPlan";
 import React, { lazy, Suspense, useState, useEffect } from "react";
 import { AdministrativeCategory, User, LeaveStatus, PERMISSIONS, UserRole } from "./types";
 import Sidebar from "./components/Sidebar";
@@ -70,6 +72,15 @@ const App: React.FC = () => {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [currentPage, setCurrentPage] = useState("dashboard");
   const [isLoading, setIsLoading] = useState(true);
+  const [readyPageKey,setReadyPageKey]=useState("");
+  const [pageError,setPageError]=useState("");
+  const [pageAttempt,setPageAttempt]=useState(0);
+  const [recoveryStatus,setRecoveryStatus]=useState(db.getPageRecoveryStatus());
+  const [pageLoadStatus,setPageLoadStatus]=useState(db.getPageLoadStatus("dashboard"));
+  useEffect(()=>{
+    const refresh=()=>{const status=db.getPageLoadStatus(currentPage);setPageLoadStatus(previous=>JSON.stringify(previous)===JSON.stringify(status)?previous:status);const recovery=db.getPageRecoveryStatus();setRecoveryStatus(previous=>JSON.stringify(previous)===JSON.stringify(recovery)?previous:recovery);};
+    refresh();return db.subscribe(refresh);
+  },[currentPage]);
   const [authError, setAuthError] = useState<string | null>(null);
 
   // Init Data from Supabase & Auto-Refresh Setup
@@ -88,17 +99,18 @@ const App: React.FC = () => {
     };
     init();
 
+    const lifecycle=bindPageLifecycle(window,document,navigator,{activity:(visible,online)=>db.setPageActivity(visible,online),recover:()=>{void db.requestPageRecovery('focus');}});
     // StrictMode and remounts must not leave duplicate native resume listeners.
     import("@capacitor/app").then(async ({ App: CapApp }) => {
       if (disposed) return;
       const listener = await CapApp.addListener("appStateChange", ({ isActive }) => {
-        if (isActive && !disposed) void db.initializeAuthData(true);
+        if(!disposed)lifecycle.native(isActive);
       });
       if (disposed) await listener.remove();
       else removeResumeListener = () => listener.remove();
     }).catch(error => console.warn("Unable to register app resume listener", error));
     return () => {
-      disposed = true;
+      disposed = true;lifecycle.dispose();db.setPageActivity(false);
       void removeResumeListener?.();
     };
   }, []);
@@ -116,40 +128,25 @@ const App: React.FC = () => {
       return;
     }
     
+    const page=landingPage(user);
+    setCurrentPage(page);setReadyPageKey("");setPageError("");
     try {
-      await db.initializeDataForUser(user);
-    } catch (e) {
-      console.error("Error loading user data", e);
+      await db.initializeDataForUser(user,false,page);
+      setReadyPageKey(`${dataUserKey(user)}:${page}`);
+    } catch (error) {
+      setPageError(error instanceof Error?error.message:"畫面資料載入失敗");
     }
-    
     setIsLoading(false);
-
-    // Redirect logic by role/department
-    if (
-      user.isHealthMgmt ||
-      user.role === UserRole.HM_SUPERVISOR ||
-      user.role === UserRole.HM_STAFF
-    ) {
-      setCurrentPage("health_mgmt");
-    } else if (
-      user.role === UserRole.PHYSICIAN_ADMIN ||
-      user.role === UserRole.SCHEDULER ||
-      user.role === UserRole.VIEWER
-    ) {
-      setCurrentPage("physician_schedule");
-    } else if (user.role === UserRole.FINANCE) {
-      setCurrentPage("doctor_statistics");
-    } else if (
-      user.role === UserRole.SUPERVISOR ||
-      user.role === UserRole.SYSTEM_ADMIN ||
-      user.role === UserRole.RADIOGRAPHER_STAFF ||
-      user.isRadiographer
-    ) {
-      setCurrentPage("dashboard");
-    } else {
-      setCurrentPage("dashboard");
-    }
   };
+
+  useEffect(()=>{
+    if(!currentUser||isLoading||currentUser.mustChangePassword||!isPasswordMigrationReadyForRole(currentUser.password,currentUser.role))return;
+    const key=`${dataUserKey(currentUser)}:${currentPage}`;
+    if(readyPageKey===key)return;
+    let active=true;setPageError("");
+    db.initializeDataForUser(currentUser,false,currentPage).then(()=>{if(active)setReadyPageKey(key);}).catch(error=>{if(active)setPageError(error.message||"畫面資料載入失敗");});
+    return()=>{active=false;};
+  },[currentUser,currentPage,isLoading,pageAttempt,readyPageKey,recoveryStatus.lastSuccess]);
 
   const handleLogout = async () => {
     if (isDeveloperSandboxActive()) {
@@ -327,6 +324,7 @@ const App: React.FC = () => {
           hasPendingLeaves={hasPendingLeaves}
         />
 
+        {recoveryStatus.error&&recoveryStatus.blocked&&<div role="status" className="shrink-0 border-b border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900">{recoveryStatus.error}<button type="button" className="ml-3 underline" onClick={()=>void db.requestPageRecovery('manual')}>重新核對</button></div>}
         {/* Main Content Area */}
         <main className="flex-1 overflow-hidden relative">
           <Suspense
@@ -336,8 +334,10 @@ const App: React.FC = () => {
               </div>
             }
           >
-            {renderPage()}
+            {readyPageKey===`${dataUserKey(currentUser)}:${currentPage}`?renderPage():<div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-slate-600"><p role={pageError?"alert":"status"}>{pageError||"正在載入此畫面需要的資料…"}</p>{pageError&&<button type="button" onClick={()=>setPageAttempt(value=>value+1)} className="rounded-lg bg-teal-700 px-4 py-2 text-white">重新載入此畫面</button>}</div>}
           </Suspense>
+          {(recoveryStatus.refreshing||recoveryStatus.error&&!recoveryStatus.blocked)&&<div className="absolute inset-0 z-[60] flex flex-col items-center justify-center gap-3 bg-white/95 p-6 text-slate-700"><p role={recoveryStatus.error?'alert':'status'}>{recoveryStatus.error||'正在核對目前畫面資料…'}</p>{recoveryStatus.error&&<div className="flex gap-3"><button type="button" onClick={()=>void db.requestPageRecovery('manual')} className="rounded-lg bg-teal-700 px-4 py-2 text-white">重新核對</button><button type="button" onClick={()=>void handleLogout()} className="rounded-lg border px-4 py-2">重新登入</button></div>}</div>}
+          {readyPageKey===`${dataUserKey(currentUser)}:${currentPage}`&&(pageLoadStatus.pending>0||pageLoadStatus.error)&&<div className="absolute inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-white/95 p-6 text-slate-700"><p role={pageLoadStatus.error?"alert":"status"}>{pageLoadStatus.error||"正在讀取所選月份與週期，請稍候…"}</p>{pageLoadStatus.error&&pageLoadStatus.pending===0&&<button type="button" onClick={()=>void db.loadDataForMonth(pageLoadStatus.year,pageLoadStatus.month,{requireComplete:true,page:currentPage}).catch(()=>{})} className="rounded-lg bg-teal-700 px-4 py-2 text-white">重新讀取這個月份</button>}</div>}
         </main>
       </div>
     </ErrorBoundary>

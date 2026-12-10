@@ -168,87 +168,31 @@ export default function SkillDashboardPage({
   ]);
   const [loadedKey, setLoadedKey] = useState("");
   useEffect(() => {
-    const controller = new AbortController();
-    setData(null);
-    setLoadedKey("");
-    setError("");
-    if (
-      !canRead ||
-      !rangeValid ||
-      !names.length ||
-      queryRange.startDate > queryTo
-    ) {
-      setLoading(false);
-      return () => controller.abort();
-    }
-    const cached = cache.current.get(scopeKey);
-    if (cached && cached.expires > Date.now()) {
-      setData(cached.value);
-      setLoadedKey(scopeKey);
-      setLoading(false);
-      return () => controller.abort();
-    }
-    setLoading(true);
-    fetchSkillEvidenceData(
-      queryRange.startDate,
-      queryTo,
-      names,
-      currentUser.authUserId,
-      controller.signal,
-    )
-      .then((result) => {
-        if (controller.signal.aborted) return;
-        if (cache.current.size >= 4)
-          cache.current.delete(cache.current.keys().next().value!);
-        cache.current.set(scopeKey, {
-          value: result,
-          expires: Date.now() + 5 * 60_000,
-        });
-        setData(result);
-        setLoadedKey(scopeKey);
-      })
-      .catch((e) => {
-        if (!controller.signal.aborted)
-          setError(e.message || "技能證據讀取失敗。");
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
-      });
-    return () => controller.abort();
-  }, [scopeKey, refresh, rangeValid]);
-  useEffect(() => {
-    if (!canRead) {
-      setStandards(null);
-      return;
-    }
-    let active = true;
-    setStandards(null);
-    setStandardsError("");
-    const reload = () =>
-      fetchSharedDurationStandards()
-        .then((result) => {
-          if (active) {
-            setStandards(result);
-            setStandardsError("");
-          }
-        })
-        .catch(() => {
-          if (active) {
-            setStandards(null);
-            setStandardsError("排程標準讀取失敗，已暫停標準時間比較。");
-          }
-        });
-    void reload();
-    const unsubscribe = subscribeDurationStandards(() => {
-      void reload();
-    });
-    window.addEventListener("focus", reload);
-    return () => {
-      active = false;
-      unsubscribe();
-      window.removeEventListener("focus", reload);
+    const controller=new AbortController();let pending:Promise<void>|null=null,pendingEpoch=-1;
+    setData(null);setLoadedKey('');setError('');
+    if(!canRead||!rangeValid||!names.length||queryRange.startDate>queryTo){setLoading(false);return()=>controller.abort();}
+    const load=()=>{
+      const epoch=db.getPageReadEpoch();if(pending&&pendingEpoch===epoch)return pending;pendingEpoch=epoch;setLoading(true);setError('');setLoadedKey('');
+      pending=fetchSkillEvidenceData(queryRange.startDate,queryTo,names,currentUser.authUserId,controller.signal).then(result=>{
+        if(controller.signal.aborted||epoch!==db.getPageReadEpoch())return;
+        if(cache.current.size>=4)cache.current.delete(cache.current.keys().next().value!);
+        cache.current.set(scopeKey,{value:result,expires:Date.now()+5*60_000});setData(result);setLoadedKey(scopeKey);
+      }).catch(error=>{if(!controller.signal.aborted&&epoch===db.getPageReadEpoch()){setError(error.message||'技能證據讀取失敗。');throw error;}}).finally(()=>{if(pendingEpoch===epoch)pending=null;if(!controller.signal.aborted&&epoch===db.getPageReadEpoch())setLoading(false);});return pending;
     };
-  }, [canRead, currentUser.authUserId, refresh]);
+    const cached=cache.current.get(scopeKey);
+    if(cached&&cached.expires>Date.now()){setData(cached.value);setLoadedKey(scopeKey);setLoading(false);}else void load().catch(()=>{});
+    const unregister=db.registerPageRefresher(load);return()=>{controller.abort();unregister();};
+  },[scopeKey,refresh,rangeValid]);
+  useEffect(()=>{
+    if(!canRead){setStandards(null);return;}
+    let active=true,pending:Promise<void>|null=null,pendingEpoch=-1;setStandards(null);setStandardsError('');
+    const reload=()=>{
+      const epoch=db.getPageReadEpoch();if(pending&&pendingEpoch===epoch)return pending;pendingEpoch=epoch;
+      pending=fetchSharedDurationStandards().then(result=>{if(active&&epoch===db.getPageReadEpoch()){setStandards(result);setStandardsError('');}}).catch(error=>{if(active&&epoch===db.getPageReadEpoch()){setStandards(null);setStandardsError('排程標準讀取失敗，已暫停標準時間比較。');throw error;}}).finally(()=>{if(pendingEpoch===epoch)pending=null;});return pending;
+    };
+    void reload().catch(()=>{});const unsubscribe=subscribeDurationStandards(()=>{void reload().catch(()=>{});}),unregister=db.registerPageRefresher(reload);
+    return()=>{active=false;unsubscribe();unregister();};
+  },[canRead,currentUser.authUserId,refresh]);
   const loaded = loadedKey === scopeKey && !!data && !error;
   const rangesKey = JSON.stringify(ranges);
   const evidence = useMemo(
