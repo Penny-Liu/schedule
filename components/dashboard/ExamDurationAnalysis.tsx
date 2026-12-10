@@ -1,3 +1,5 @@
+import StatisticsDataStatus from '../shared/StatisticsDataStatus';
+import type {StatisticsSyncAttempt} from '../../services/statisticsSyncStatus';
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, Clock, RefreshCw } from 'lucide-react';
 import type { User } from '../../types';
@@ -47,6 +49,7 @@ export default function ExamDurationAnalysis({ currentUser }: { currentUser: Use
   const [resource,setResource]=useState('');
   const [rows,setRows]=useState<ExamDurationRow[]>([]);
   const [qualityRequested,setQualityRequested]=useState(false),[qualityRows,setQualityRows]=useState<ExamDurationRow[]>([]),[qualityLoading,setQualityLoading]=useState(false),[qualityError,setQualityError]=useState(''),[qualityRetry,setQualityRetry]=useState(0);
+  const [syncStatus,setSyncStatus]=useState<StatisticsSyncAttempt[]>([]),[syncNotice,setSyncNotice]=useState('');
   const [days,setDays]=useState<DurationSyncDay[]>([]);
   const [loading,setLoading]=useState(false);
   const [error,setError]=useState('');
@@ -59,10 +62,10 @@ export default function ExamDurationAnalysis({ currentUser }: { currentUser: Use
   const rangeValid=/^\d{4}-\d{2}-\d{2}$/.test(queryFrom)&&/^\d{4}-\d{2}-\d{2}$/.test(queryTo)&&queryFrom<=queryTo&&(Date.parse(queryTo)-Date.parse(queryFrom))/86400000<=366;
   useEffect(()=>{
     const controller=new AbortController();let pending:Promise<void>|null=null,pendingEpoch=-1;
-    if(!rangeValid){setRows([]);setDays([]);setError('');setLoading(false);return()=>controller.abort();}
+    if(!rangeValid){setRows([]);setDays([]);setSyncStatus([]);setSyncNotice('');setError('');setLoading(false);return()=>controller.abort();}
     const load=()=>{
-      const epoch=db.getPageReadEpoch();if(pending&&pendingEpoch===epoch)return pending;pendingEpoch=epoch;setRows([]);setDays([]);setError('');setLoading(true);
-      pending=fetchExamDuration(queryFrom,queryTo,controller.signal,currentUser.authUserId,{summaryOnly:true}).then(data=>{if(!controller.signal.aborted&&epoch===db.getPageReadEpoch()){setRows(data.rows);setDays(data.days);}}).catch(error=>{if(!controller.signal.aborted&&epoch===db.getPageReadEpoch()){setError(error.message||'耗時資料讀取失敗。');throw error;}}).finally(()=>{if(pendingEpoch===epoch)pending=null;if(!controller.signal.aborted&&epoch===db.getPageReadEpoch())setLoading(false);});return pending;
+      const epoch=db.getPageReadEpoch();if(pending&&pendingEpoch===epoch)return pending;pendingEpoch=epoch;setRows([]);setDays([]);setSyncStatus([]);setSyncNotice('');setError('');setLoading(true);
+      pending=fetchExamDuration(queryFrom,queryTo,controller.signal,currentUser.authUserId,{summaryOnly:true}).then(data=>{if(!controller.signal.aborted&&epoch===db.getPageReadEpoch()){setRows(data.rows);setDays(data.days);setSyncStatus(data.syncStatus);setSyncNotice(data.syncStatusNotice);}}).catch(error=>{if(!controller.signal.aborted&&epoch===db.getPageReadEpoch()){setError(error.message||'耗時資料讀取失敗。');throw error;}}).finally(()=>{if(pendingEpoch===epoch)pending=null;if(!controller.signal.aborted&&epoch===db.getPageReadEpoch())setLoading(false);});return pending;
     };
     void load().catch(()=>{});const unregister=db.registerPageRefresher(load);return()=>{controller.abort();unregister();};
   },[queryFrom,queryTo,rangeValid,refresh,currentUser.authUserId]);
@@ -92,7 +95,8 @@ export default function ExamDurationAnalysis({ currentUser }: { currentUser: Use
   const expected:string[]=[];
   if(rangeValid)for(let t=Date.parse(queryFrom);t<=Math.min(Date.parse(queryTo),Date.parse(today));t+=86400000)expected.push(new Date(t).toISOString().slice(0,10));
   const missing=expected.filter(d=>!synced.has(d));
-  const comparison=buildDurationComparison(scopedRows.filter(row=>(!category||row.category===category)&&(!location||row.location===location)&&(!resource||row.resource_name===resource)),field,missing.length>0,standards).filter(r=>r.quantity>0||r.sampleCount>0);
+  const syncWarnings=syncStatus.filter(s=>expected.includes(s.exam_date)&&s.status!=='success').length;
+  const comparison=buildDurationComparison(scopedRows.filter(row=>(!category||row.category===category)&&(!location||row.location===location)&&(!resource||row.resource_name===resource)),field,missing.length>0||syncWarnings>0,standards).filter(r=>r.quantity>0||r.sampleCount>0);
   const displayed=view==='details'?groups:comparison.filter(r=>view!=='person'||r.radiographer_name===staff);
   const lastSync=days.length?[...days].sort((a,b)=>b.synced_at.localeCompare(a.synced_at))[0].synced_at:'';
   const fieldClass='border border-slate-300 rounded-lg px-3 py-2 bg-white text-sm min-w-0';
@@ -113,6 +117,7 @@ export default function ExamDurationAnalysis({ currentUser }: { currentUser: Use
       <p className="text-xs text-slate-500">{from}～{to}{personal&&cycle?'；依個人週期篩選，未設定者使用共同週期。':'；依健檢日期歸屬。'}數量為此頁已完成且已同步的參考數；計時樣本按「次」計算，與醫令數不同。</p>
     </div>
     {!rangeValid&&<p role="alert" className="p-4 bg-red-50 text-red-700 rounded-lg">請選擇有效起訖日，範圍最多 367 天。</p>}
+    <StatisticsDataStatus loading={loading} error={error} notice={syncNotice} days={expected.map(date=>({date,ready:synced.has(date),zero:days.find(d=>d.exam_date===date)?.source_count===0,syncedAt:days.find(d=>d.exam_date===date)?.synced_at,attempt:syncStatus.find(s=>s.exam_date===date)}))}/>
     {error&&<div role="alert" className="p-4 bg-red-50 text-red-700 rounded-lg">{error}<button type="button" className="ml-2 underline" onClick={()=>setRefresh(n=>n+1)}>重試</button></div>}
     {loading&&<p role="status" className="p-4 text-slate-500">正在讀取檢查耗時…</p>}
     {!loading&&!error&&rangeValid&&<>
@@ -121,7 +126,7 @@ export default function ExamDurationAnalysis({ currentUser }: { currentUser: Use
         <p>MR、CT、US 等總類別及 MR 套別使用整次流程（報到至完成，包含準備與等候）；US 各部位優先採用只有該部位的流程，原始平均不分攤多部位流程；均攤估計另列。後處理使用自己的開始／結束時間，不混用掃描流程。</p>
         </div></details>
         {missing.length>0&&<p className="font-semibold text-amber-800">尚有 {missing.length} 個已過日期未同步，目前數值僅代表已同步部分；未同步不代表沒有檢查。</p>}
-        {lastSync&&<p className="text-xs">最近同步：{new Date(lastSync).toLocaleString('zh-TW',{timeZone:'Asia/Taipei',hour12:false})}。US 比例新制須重新同步；尚未同步不沿用舊的等分資料。零值、負值、共用區間與超過 4 小時的紀錄不列入平均。</p>}
+        {lastSync&&<p className="text-xs">資料內容版本（範圍內最新）：{new Date(lastSync).toLocaleString('zh-TW',{timeZone:'Asia/Taipei',hour12:false})}。US 比例新制須重新同步；尚未同步不沿用舊的等分資料。零值、負值、共用區間與超過 4 小時的紀錄不列入平均。</p>}
       </div>
       {view!=='overview'&&<div className="grid grid-cols-2 lg:grid-cols-4 gap-3">{[['顯示組別',displayed.length],['有原始計時',displayed.filter(r=>r.valid_count>0).length],['有均攤估計',displayed.filter(r=>r.allocatedOrderCount>0).length],['無可用時間',displayed.filter(r=>r.valid_count===0&&r.allocatedOrderCount===0).length]].map(([label,value])=><div key={label} className="p-4 bg-white border rounded-xl"><p className="text-xs text-slate-500">{label}</p><p className="text-2xl font-bold mt-1">{value}</p></div>)}</div>}
       {standardsError&&<p role="alert" className="rounded-lg bg-amber-50 text-amber-900 p-3 text-sm">{standardsError}</p>}
@@ -129,7 +134,7 @@ export default function ExamDurationAnalysis({ currentUser }: { currentUser: Use
       <ExamDurationStandardSettings values={standards} user={currentUser} onSaved={reloadStandards} disabled={standardsLoading||Boolean(standardsError)}/>
 
       <details className="bg-white border rounded-xl p-4" onToggle={e=>{if(e.currentTarget.open)setQualityRequested(true);}}><summary className="cursor-pointer text-sm font-semibold">來源時間品質明細（展開後讀取）</summary>{qualityLoading&&<p>明細讀取中…</p>}{qualityError&&<p className="text-red-700">{qualityError} <button className="underline" onClick={()=>setQualityRetry(n=>n+1)}>重試</button></p>}<p className="text-xs text-slate-500 mt-2">包含流程、單項與後處理各自的來源紀錄，不將它們相加作為檢查量。</p><div className="flex flex-wrap gap-3 mt-3 text-sm">{qualityReady&&reasons.map(([key,label])=><span key={key} className="bg-slate-50 rounded px-3 py-2">{label}：{totals[key]}</span>)}</div></details>
-      {view!=='details'&&!standardsLoading&&!standardsError&&<ExamDurationComparison qualityReady={qualityReady} qualityLoading={qualityLoading} qualityError={qualityError} onQuality={()=>{setQualityRequested(true);setQualityRetry(n=>n+1);}} entries={comparison} staff={staff} onStaff={name=>{setStaff(name);setView('person');}} view={view} period={`${from}～${to}`} filters={`類別：${category||'全部'}｜工作量分類：${definitions.find(d=>d.key===field)?.label||'全部'}｜院區：${location||'全部'}｜設備：${resource||'全部'}${personal&&cycle?'｜依個人週期':''}${missing.length?`｜${missing.length}天未同步`:''}`} periodByStaff={personal&&cycle?Object.fromEntries(Object.entries(ranges).map(([name,r])=>[name,`${r.startDate}～${r.endDate}`])):{}}/>}
+      {view!=='details'&&!standardsLoading&&!standardsError&&<ExamDurationComparison qualityReady={qualityReady} qualityLoading={qualityLoading} qualityError={qualityError} onQuality={()=>{setQualityRequested(true);setQualityRetry(n=>n+1);}} entries={comparison} staff={staff} onStaff={name=>{setStaff(name);setView('person');}} view={view} period={`${from}～${to}`} filters={`類別：${category||'全部'}｜工作量分類：${definitions.find(d=>d.key===field)?.label||'全部'}｜院區：${location||'全部'}｜設備：${resource||'全部'}${personal&&cycle?'｜依個人週期':''}${missing.length?`｜${missing.length}天未同步`:''}${syncWarnings?`｜${syncWarnings}天同步未成功，採上次資料`:''}${syncNotice?'｜最近同步狀態待確認':''}`} periodByStaff={personal&&cycle?Object.fromEntries(Object.entries(ranges).map(([name,r])=>[name,`${r.startDate}～${r.endDate}`])):{}}/>}
       {view==='details'&&<div className="bg-white border rounded-xl overflow-x-auto max-h-[65vh]"><table className="min-w-full text-sm text-left"><thead className="bg-slate-100 sticky top-0"><tr>{['放射師','類別','工作量分類','檢查量參考','有效計時（次）','原平均（分）','原中位數（分）','均攤醫令（項）','每醫令分攤估計（分）','時間口徑','提示'].map(t=><th key={t} className="px-3 py-3 whitespace-nowrap">{t}</th>)}</tr></thead><tbody>
         {groups.map(row=><tr key={row.key} className={`border-t ${row.category==='MR'&&row.valid_count<2?'bg-slate-100 text-slate-400':''}`}><td className="px-3 py-3 whitespace-nowrap">{row.radiographer_name}{personal&&cycle&&<span className="block text-[10px] text-slate-500">{ranges[row.radiographer_name]?.startDate||from}～{ranges[row.radiographer_name]?.endDate||to}</span>}</td><td className="px-3 py-3">{row.category}</td><td className="px-3 py-3 whitespace-nowrap font-medium">{row.label}</td><td className="px-3 py-3 whitespace-nowrap">{row.quantity} {row.quantityUnit}</td><td className="px-3 py-3">{row.valid_count}</td><td className="px-3 py-3 font-semibold">{fmt(row.averageMinutes)}</td><td className="px-3 py-3">{fmt(row.medianMinutes)}</td><td className="px-3 py-3">{row.allocationApplicable?row.allocatedOrderCount:'不適用'}</td><td className="px-3 py-3 font-semibold">{row.allocationApplicable?fmt(row.allocatedAverageMinutes):'獨立計時'}</td><td className="px-3 py-3 whitespace-nowrap text-xs text-slate-500">{row.timeBasis}</td><td className={`px-3 py-3 text-xs min-w-[170px] ${row.category==='MR'&&row.valid_count<2?'text-slate-400':row.reliable?'text-teal-700':'text-amber-700'}`}>{row.note}{row.allocatedOrderCount>0?'；另有均攤估計':''}{missing.length>0&&row.valid_count>0?'；期間未完整同步':''}</td></tr>)}
         {groups.length===0&&<tr><td colSpan={11} className="p-8 text-center text-slate-500">{days.length?'此篩選範圍沒有已同步的檢查紀錄。':'尚無同步資料，完成耗時同步後即可查看。'}</td></tr>}

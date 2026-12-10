@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({ getUser: vi.fn(), from: vi.fn() }));
+vi.mock('./statisticsSyncStatus',()=>({fetchStatisticsSyncStatus:vi.fn(async()=>({syncStatus:[],syncStatusNotice:''}))}));
 vi.mock('./supabaseClient', () => ({ supabase: { auth: { getUser: mocks.getUser }, from: mocks.from } }));
 import { fetchExamDuration } from './radiographerExamDuration';
 

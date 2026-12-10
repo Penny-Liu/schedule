@@ -1,3 +1,4 @@
+import {runStatisticsSnapshotSync} from './statistics-snapshot-sync.mjs';
 import 'dotenv/config';
 import {defaultHealthMgmtSyncRange} from '../services/healthMgmtSyncRange.mjs';
 import {createClient} from '@supabase/supabase-js';
@@ -18,12 +19,15 @@ export async function syncHealthMgmtLoad({from,to,write=false}){
   db=createClient(url,key,{auth:{persistSession:false,autoRefreshToken:false}});
   const {error}=await db.from('health_mgmt_load_sync_days').select('exam_date').limit(1);if(error)throw new Error('請先完成健管負載 SQL 更新，未寫入任何資料。');
  }
+ let sourceRecords=0;
+ const {rows:snapshots}=await runStatisticsSnapshotSync({db,module:'health_mgmt',days,capturedAt,load:async()=>{
  const session=await getSalesforceSession();
  const names=[...new Set(HM_LOAD_RULES.flatMap(rule=>rule.names))].map(name=>"'"+name.replace(/'/g,"\\'")+"'").join(',');
  const {records}=await runSoqlQuery({...session,soql:`SELECT Id,Order__c,Order__r.Contact__c,CheckupName__c,CheckStartDate__c,Location__c,ResourceCategory__c,ProcessType__c,Checkup_Status__c FROM CheckupReservation__c WHERE CheckStartDate__c >= ${from} AND CheckStartDate__c <= ${to} AND Checkup_Status__c = '10' AND (ResourceCategory__c IN ('檢備','OphE','OphC','EntC','GynC','聽-肺','HRV-ABI','會診') OR CheckupName__c IN (${names}))`});
- const snapshots=completeHealthMgmtLoadDays(buildHealthMgmtLoadSnapshots(records,capturedAt),days,capturedAt);
- if(write)for(const day of days){const {error}=await db.rpc('replace_health_mgmt_load_day',{p_date:day,p_rows:snapshots.filter(r=>r.exam_date===day),p_captured_at:capturedAt});if(error)throw new Error(`健管同步失敗 ${day}：${error.message}`);}
- console.log(JSON.stringify({mode:write?'write':'audit',from,to,days:days.length,snapshots:snapshots.length,sourceRecords:records.length,unmapped:snapshots.reduce((n,r)=>n+r.unmapped_count,0),missingIdentity:snapshots.reduce((n,r)=>n+r.missing_identity_count,0)},null,2));
+ sourceRecords=records.length;
+ return completeHealthMgmtLoadDays(buildHealthMgmtLoadSnapshots(records,capturedAt),days,capturedAt);
+ }});
+ console.log(JSON.stringify({mode:write?'write':'audit',from,to,days:days.length,snapshots:snapshots.length,sourceRecords,unmapped:snapshots.reduce((n,r)=>n+r.unmapped_count,0),missingIdentity:snapshots.reduce((n,r)=>n+r.missing_identity_count,0)},null,2));
  return snapshots;
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){

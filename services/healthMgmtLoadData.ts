@@ -1,3 +1,4 @@
+import {fetchStatisticsSyncStatus} from './statisticsSyncStatus';
 import {supabase} from './supabaseClient';
 import {normalizeHealthMgmtReportOrders,type HMLoadSnapshot,type HMLoadSyncDay} from './healthMgmtLoad';
 export async function fetchHealthMgmtLoad(from:string,to:string,expectedAuthUserId:string|undefined,signal?:AbortSignal,detailLocation?:string){
@@ -17,5 +18,6 @@ export async function fetchHealthMgmtLoad(from:string,to:string,expectedAuthUser
    (target as unknown[]).push(...data||[]);if(!data||data.length<1000)break;
   }
  }
- return {rows:rows.map(row=>normalizeHealthMgmtReportOrders({...row,items:row.items||[]})),days};
+ const status=detailLocation?{syncStatus:[],syncStatusNotice:''}:await fetchStatisticsSyncStatus('health_mgmt',from,to,signal);
+ return {...status,rows:rows.map(row=>normalizeHealthMgmtReportOrders({...row,items:row.items||[]})),days};
 }
