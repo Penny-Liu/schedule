@@ -251,7 +251,7 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
 
   useEffect(() => {
     const [y, m] = currentMonth.split("-").map(Number);
-    db.loadDataForMonth(y, m);
+    db.loadDataForMonth(y, m).catch(()=>{});
   }, [currentMonth]);
 
   const [radiographers, setRadiographers] = useState<User[]>([]);
@@ -564,53 +564,22 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
     );
   };
 
-  // 取得該週期的每日明細資料 (以支援單日切換)
-  useEffect(() => {
-    let active = true, workloadReady = false, teachingReady = false;
-    setTrialWorkloadReady(false);
-    if (generalDates.length > 0 && radiographers.length > 0) {
-      let minDate = generalDates[0];
-      let maxDate = generalDates[generalDates.length - 1];
-
-      radiographers.forEach((u) => {
-        const uCycle = u.personalCycles?.[currentMonth];
-        if (uCycle) {
-          if (uCycle.startDate && uCycle.startDate !== "" && uCycle.startDate < minDate) minDate = uCycle.startDate;
-          if (uCycle.endDate && uCycle.endDate !== "" && uCycle.endDate > maxDate) maxDate = uCycle.endDate;
-        }
-      });
-
-      // 若選擇的單日超出週期範圍，也要擴展
-      if (selectedDate && selectedDate > maxDate) maxDate = selectedDate;
-      if (selectedDate && selectedDate < minDate) minDate = selectedDate;
-
-      // 擴展 minDate 往前 5 天，以包含影像校對的週期
-      const fetchMinDateObj = new Date(minDate);
-      fetchMinDateObj.setDate(fetchMinDateObj.getDate() - 5);
-      const fetchMinDateStr = `${fetchMinDateObj.getFullYear()}-${String(fetchMinDateObj.getMonth() + 1).padStart(2, "0")}-${String(fetchMinDateObj.getDate()).padStart(2, "0")}`;
-
-      db.fetchDailyWorkloadsByRange(fetchMinDateStr, maxDate)
-        .then((data) => {
-          if (!active) return;
-          workloadReady = true; setTrialWorkloadReady(workloadReady && teachingReady);
-          setCycleDailyDataDebug(`Success: fetched ${data.length} rows, range: ${minDate} to ${maxDate}`);
-          setCycleDailyData(data);
-        })
-        .catch((e) => {
-          if (!active) return;
-          setCycleDailyDataDebug(`Error: ${e.message}, range: ${minDate} to ${maxDate}`);
-          console.error(e);
-        });
-      fetchTeachingAllocationsByRange(fetchMinDateStr, maxDate)
-        .then(data => { if (active) { teachingReady = true; setSavedTeachingAllocations(data); setTrialWorkloadReady(workloadReady && teachingReady); } })
-        .catch((error) => {
-          if (!active) return;
-          console.error("Failed to fetch teaching allocations:", error);
-          setSavedTeachingAllocations([]);
-        });
-    }
-    return () => { active = false; };
-  }, [generalDates, radiographers, currentMonth, selectedDate, refreshCycleDailyDataTrigger]);
+  const dailyWorkloadScopeKey=JSON.stringify([generalDates[0],generalDates[generalDates.length-1],currentMonth,selectedDate,radiographers.map(person=>[person.id,person.personalCycles?.[currentMonth]])]);
+  useEffect(()=>{
+    let active=true,pending:Promise<void>|null=null,pendingEpoch=-1;
+    const load=()=>{
+      const epoch=db.getPageReadEpoch();if(pending&&pendingEpoch===epoch)return pending;pendingEpoch=epoch;setTrialWorkloadReady(false);
+      if(!generalDates.length||!radiographers.length)return Promise.resolve();
+      let minDate=generalDates[0],maxDate=generalDates[generalDates.length-1];
+      for(const person of radiographers){const cycle=person.personalCycles?.[currentMonth];if(cycle?.startDate&&cycle.startDate<minDate)minDate=cycle.startDate;if(cycle?.endDate&&cycle.endDate>maxDate)maxDate=cycle.endDate;}
+      if(selectedDate&&selectedDate<minDate)minDate=selectedDate;if(selectedDate&&selectedDate>maxDate)maxDate=selectedDate;
+      const start=new Date(minDate+'T12:00:00');start.setDate(start.getDate()-5);const fetchFrom=toLocalISOString(start);
+      pending=Promise.all([db.fetchDailyWorkloadsByRange(fetchFrom,maxDate),fetchTeachingAllocationsByRange(fetchFrom,maxDate)]).then(([daily,teaching])=>{
+        if(!active||epoch!==db.getPageReadEpoch())return;setCycleDailyData(daily);setSavedTeachingAllocations(teaching);setTrialWorkloadReady(true);setCycleDailyDataDebug(`Success: fetched ${daily.length} rows, range: ${minDate} to ${maxDate}`);
+      }).catch(error=>{if(active&&epoch===db.getPageReadEpoch()){setCycleDailyDataDebug(`Error: ${error.message}, range: ${minDate} to ${maxDate}`);setTrialWorkloadReady(false);throw error;}}).finally(()=>{if(pendingEpoch===epoch)pending=null;});return pending;
+    };
+    void load().catch(()=>{});const unregister=db.registerPageRefresher(load);return()=>{active=false;unregister();};
+  },[dailyWorkloadScopeKey,refreshCycleDailyDataTrigger]);
 
   useEffect(() => {
     const refreshData = () => {

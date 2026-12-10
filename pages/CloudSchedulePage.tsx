@@ -20,7 +20,7 @@ const CloudSchedulePage: React.FC<CloudSchedulePageProps> = ({ currentUser }) =>
     const [currentDate, setCurrentDate] = useState(new Date());
 
   useEffect(() => {
-    db.loadDataForMonth(currentDate.getFullYear(), currentDate.getMonth() + 1);
+    db.loadDataForMonth(currentDate.getFullYear(), currentDate.getMonth() + 1).catch(()=>{});
   }, [currentDate]);
     const [viewMode, setViewMode] = useState<'month' | 'week'>(window.innerWidth < 768 ? 'week' : 'month');
     const [assistants, setAssistants] = useState<ReportAssistant[]>(() => db.getReportAssistants());
@@ -118,6 +118,8 @@ const CloudSchedulePage: React.FC<CloudSchedulePageProps> = ({ currentUser }) =>
         }
     }, [currentDate, viewMode]);
 
+
+    useEffect(()=>{if(visibleDates.length)void db.loadPageDateRange(visibleDates[0],visibleDates[visibleDates.length-1]).catch(()=>{});},[visibleDates[0],visibleDates[visibleDates.length-1]]);
 
     const isRelevantShift = (s: any) => {
         if (!s) return false;

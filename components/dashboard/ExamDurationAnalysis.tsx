@@ -23,10 +23,14 @@ export default function ExamDurationAnalysis({ currentUser }: { currentUser: Use
   const [standardsLoading,setStandardsLoading]=useState(true);
   const reloadStandards=async()=>{const values=await fetchSharedDurationStandards();setStandards(values);setStandardsError('');};
   useEffect(()=>{
-    let active=true;setStandards({});setStandardsLoading(true);setStandardsError('');
-    const reload=()=>{fetchSharedDurationStandards().then(values=>{if(active){setStandards(values);setStandardsError('');}}).catch(()=>{if(active)setStandardsError('無法取得最新全科標準，已暫停比較與圖卡輸出；請重新整理後再確認。');}).finally(()=>{if(active)setStandardsLoading(false);});};
-    reload();const unsubscribe=subscribeDurationStandards(reload);window.addEventListener('focus',reload);
-    return()=>{active=false;unsubscribe();window.removeEventListener('focus',reload);};
+    let active=true,pending:Promise<void>|null=null,pendingEpoch=-1;setStandards({});setStandardsLoading(true);setStandardsError('');
+    const reload=()=>{
+      const epoch=db.getPageReadEpoch();if(pending&&pendingEpoch===epoch)return pending;pendingEpoch=epoch;
+      setStandardsLoading(true);
+      pending=fetchSharedDurationStandards().then(values=>{if(active&&epoch===db.getPageReadEpoch()){setStandards(values);setStandardsError('');}}).catch(error=>{if(active&&epoch===db.getPageReadEpoch()){setStandardsError('無法取得最新全科標準，已暫停比較與圖卡輸出；請重新整理後再確認。');throw error;}}).finally(()=>{if(pendingEpoch===epoch)pending=null;if(active&&epoch===db.getPageReadEpoch())setStandardsLoading(false);});return pending;
+    };
+    void reload().catch(()=>{});const unsubscribe=subscribeDurationStandards(()=>{void reload().catch(()=>{});}),unregister=db.registerPageRefresher(reload);
+    return()=>{active=false;unsubscribe();unregister();};
   },[currentUser.authUserId,refresh]);
   const today = todayTaipei();
   const cycles = [...db.getCycles()].sort((a,b)=>b.startDate.localeCompare(a.startDate));
@@ -53,13 +57,13 @@ export default function ExamDurationAnalysis({ currentUser }: { currentUser: Use
   const queryTo=Object.values(ranges).reduce((max,r)=>r.endDate>max?r.endDate:max,to);
   const rangeValid=/^\d{4}-\d{2}-\d{2}$/.test(queryFrom)&&/^\d{4}-\d{2}-\d{2}$/.test(queryTo)&&queryFrom<=queryTo&&(Date.parse(queryTo)-Date.parse(queryFrom))/86400000<=366;
   useEffect(()=>{
-    const controller=new AbortController();setRows([]);setDays([]);setError('');
-    if(!rangeValid){setLoading(false);return()=>controller.abort();}
-    setLoading(true);
-    fetchExamDuration(queryFrom,queryTo,controller.signal,currentUser.authUserId).then(data=>{if(!controller.signal.aborted){setRows(data.rows);setDays(data.days);}})
-      .catch(e=>{if(!controller.signal.aborted)setError(e.message||'耗時資料讀取失敗。');})
-      .finally(()=>{if(!controller.signal.aborted)setLoading(false);});
-    return()=>controller.abort();
+    const controller=new AbortController();let pending:Promise<void>|null=null,pendingEpoch=-1;
+    if(!rangeValid){setRows([]);setDays([]);setError('');setLoading(false);return()=>controller.abort();}
+    const load=()=>{
+      const epoch=db.getPageReadEpoch();if(pending&&pendingEpoch===epoch)return pending;pendingEpoch=epoch;setRows([]);setDays([]);setError('');setLoading(true);
+      pending=fetchExamDuration(queryFrom,queryTo,controller.signal,currentUser.authUserId).then(data=>{if(!controller.signal.aborted&&epoch===db.getPageReadEpoch()){setRows(data.rows);setDays(data.days);}}).catch(error=>{if(!controller.signal.aborted&&epoch===db.getPageReadEpoch()){setError(error.message||'耗時資料讀取失敗。');throw error;}}).finally(()=>{if(pendingEpoch===epoch)pending=null;if(!controller.signal.aborted&&epoch===db.getPageReadEpoch())setLoading(false);});return pending;
+    };
+    void load().catch(()=>{});const unregister=db.registerPageRefresher(load);return()=>{controller.abort();unregister();};
   },[queryFrom,queryTo,rangeValid,refresh,currentUser.authUserId]);
   const scopedRows=rows.filter(row=>{
     if(row.category==='US'?row.algorithm!=='actual-flow-v4':!['actual-flow-v3','actual-flow-v4'].includes(row.algorithm))return false;

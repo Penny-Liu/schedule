@@ -139,7 +139,7 @@ const MeetingRoomPage: React.FC<MeetingRoomPageProps> = ({ currentUser }) => {
   const [currentDate, setCurrentDate] = useState(new Date());
 
   useEffect(() => {
-    db.loadDataForMonth(currentDate.getFullYear(), currentDate.getMonth() + 1);
+    db.loadDataForMonth(currentDate.getFullYear(), currentDate.getMonth() + 1).catch(()=>{});
   }, [currentDate]);
   const dateInputRef = useRef<HTMLInputElement>(null);
 
@@ -152,7 +152,6 @@ const MeetingRoomPage: React.FC<MeetingRoomPageProps> = ({ currentUser }) => {
     const unsubscribe = db.subscribe(() => {
       setBookings([...db.getMeetingRoomBookings()]);
     });
-    db.initializeAuthData(true); if (db.currentUser) db.initializeDataForUser(db.currentUser, true); // 確保重新整理時會抓取資料
     return () => unsubscribe();
   }, []);
 
@@ -222,6 +221,8 @@ const MeetingRoomPage: React.FC<MeetingRoomPageProps> = ({ currentUser }) => {
   const weekBookings = bookings.filter(
     (b) => b.date >= weekStartStr && b.date <= weekEndStr,
   );
+
+  useEffect(()=>{void db.loadPageDateRange(weekStartStr,weekEndStr).catch(()=>{});},[weekStartStr,weekEndStr]);
 
   const dateDetails = useMemo(() => {
     if (!formData.date) return { day: 1, nth: 1, name: "一" };

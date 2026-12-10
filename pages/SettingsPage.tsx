@@ -1,8 +1,11 @@
+import {usePageRecovery} from "../hooks/usePageRecovery";
+import {fetchOperationLogPage,canReadOperationLogs,type LogCursor} from "../services/operationLogPages";
 import DatabaseBackupManagement from "../components/settings/DatabaseBackupManagement";
-import React, { useState, useMemo, useEffect } from "react";
+import React, { useState, useMemo, useEffect, useRef } from "react";
 import { isDeveloperSandboxActive, SANDBOX_BLOCKED, sandboxFetch as fetch } from '../services/developerSandbox';
 import {
   User,
+  OperationLog,
   UserRole,
   RosterCycle,
   SYSTEM_OFF,
@@ -195,35 +198,28 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser }) => {
   const [logFilterTargetPerson, setLogFilterTargetPerson] =
     useState<string>("");
 
-  const filteredOperationLogs = useMemo(() => {
-    return db.getOperationLogs().filter((log) => {
-      const opDate = log.timestamp.slice(0, 10);
-      const shiftDate = log.details.date || "";
-      if (logFilterDateStart && opDate < logFilterDateStart) return false;
-      if (logFilterDateEnd && opDate > logFilterDateEnd) return false;
-      if (logFilterShiftDate && shiftDate !== logFilterShiftDate) return false;
-      if (logFilterModule && logFilterModule !== "all") {
-        if (log.module !== logFilterModule) return false;
-      }
-      if (logFilterUser) {
-        const keyword = logFilterUser.toLowerCase();
-        if (!log.userName.toLowerCase().includes(keyword)) return false;
-      }
-      if (logFilterTargetPerson) {
-        const keyword = logFilterTargetPerson.toLowerCase();
-        if (!log.details.personName?.toLowerCase().includes(keyword))
-          return false;
-      }
-      return true;
-    });
-  }, [
-    logFilterDateStart,
-    logFilterDateEnd,
-    logFilterShiftDate,
-    logFilterModule,
-    logFilterUser,
-    logFilterTargetPerson,
-  ]);
+  const filters={start:logFilterDateStart,end:logFilterDateEnd,shiftDate:logFilterShiftDate,module:logFilterModule,user:logFilterUser,person:logFilterTargetPerson};
+  const logKey=JSON.stringify([currentUser.id,currentUser.authUserId,filters]);
+  const [logPage,setLogPage]=useState<{key:string;rows:OperationLog[];cursor:LogCursor|null}>({key:'',rows:[],cursor:null});
+  const [logsLoading,setLogsLoading]=useState(false),[logsError,setLogsError]=useState('');
+  const logRequest=useRef(0);
+  const filteredOperationLogs=logPage.key===logKey?logPage.rows:[];
+  const loadLogs=async(append=false,signal?:AbortSignal)=>{
+    const request=++logRequest.current;setLogsLoading(true);setLogsError('');
+    try{
+      const result=await fetchOperationLogPage(currentUser,filters,append&&logPage.key===logKey?logPage.cursor:null,signal);
+      if(signal?.aborted||request!==logRequest.current)return;
+      setLogPage(previous=>{const rows=append&&previous.key===logKey?[...previous.rows,...result.rows]:result.rows;return {key:logKey,rows:[...new Map(rows.map(row=>[row.id,row])).values()],cursor:result.cursor};});
+    }catch(error){if(!signal?.aborted&&request===logRequest.current)setLogsError((error as Error).message);return false;}
+    finally{if(!signal?.aborted&&request===logRequest.current)setLogsLoading(false);}
+  };
+  usePageRecovery(async()=>{if(activeTab==='system'&&canReadOperationLogs(currentUser)){const result=await loadLogs();if(result===false)throw new Error('操作日誌讀取失敗，請重新核對');}});
+  useEffect(()=>{
+    if(activeTab!=='system'||!canReadOperationLogs(currentUser))return;
+    const controller=new AbortController();
+    const timer=setTimeout(()=>void loadLogs(false,controller.signal),300);
+    return()=>{clearTimeout(timer);controller.abort();logRequest.current++;};
+  },[activeTab,logKey,currentUser.role,JSON.stringify(currentUser.permissions)]);
 
   useEffect(() => {
     const loadData = () => {
@@ -1794,6 +1790,8 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser }) => {
                       />
                     </div>
                   </div>
+                  <div className="mb-3 flex flex-wrap items-center gap-3 text-xs text-slate-500"><span>每次載入50筆，搜尋會查詢完整歷史紀錄。</span><button type="button" disabled={logsLoading} onClick={()=>void loadLogs()} className="rounded border px-3 py-2 disabled:opacity-50">重新整理日誌</button>{(logsLoading||logPage.key!==logKey&&!logsError)&&<span role="status">日誌讀取中…</span>}</div>
+                  {logsError&&<p role="alert" className="mb-3 rounded bg-red-50 p-3 text-sm text-red-700">{logsError}</p>}
                   <div className="space-y-3 max-h-96 overflow-y-auto">
                     {filteredOperationLogs.map((log) => (
                       <div
@@ -1887,7 +1885,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser }) => {
                         </div>
                       </div>
                     ))}
-                    {filteredOperationLogs.length === 0 && (
+                    {logPage.key===logKey && filteredOperationLogs.length === 0 && !logsLoading && !logsError && (
                       <div className="text-center py-8 text-gray-500">
                         <FileSpreadsheet
                           size={48}
@@ -1897,6 +1895,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser }) => {
                       </div>
                     )}
                   </div>
+                  {logPage.key===logKey&&logPage.cursor&&<button type="button" disabled={logsLoading} onClick={()=>void loadLogs(true)} className="mt-3 w-full rounded-lg border border-teal-200 px-4 py-2 text-sm font-bold text-teal-700 disabled:opacity-50">載入更多（50筆）</button>}
                   {filteredOperationLogs.length > 0 && (
                     <div className="mt-4 pt-4 border-t border-gray-100">
                       <button
@@ -1943,7 +1942,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser }) => {
                         className="w-full bg-gray-100 hover:bg-gray-200 text-gray-700 font-medium py-2 px-4 rounded-lg transition-colors text-sm flex items-center justify-center gap-2"
                       >
                         <Download size={16} />
-                        匯出 CSV
+                        匯出已載入紀錄 CSV
                       </button>
                     </div>
                   )}

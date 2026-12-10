@@ -1,3 +1,6 @@
+import {ScopedRealtime} from "./scopedRealtime";
+import {pageRealtimeTables} from "./realtimeScope";
+import {dataUserKey,landingPage,pageDataPlan,pageDateWindow,workloadMonthFilter,visibleMonthKeys} from "./pageDataPlan";
 import {withHMRequiredTasks} from "./healthMgmtTasks";
 import { mergeStatisticsRanges, missingStatisticsRanges, type StatisticsRange } from "./statisticsCoverage";
 import { validatePreLeavePriority } from "./preLeavePriority";
@@ -191,7 +194,25 @@ class Store {
   }; // Default assumption
   private listeners: (() => void)[] = [];
   private settingsRowId: string | number = 1; // Default to 1, but dynamic
-  private subscription: any = null; // Realtime subscription
+  private realtime=new ScopedRealtime(supabase,(table,payload)=>this.receivePageChange(table,payload),()=>{void this.requestPageRecovery('realtime');},()=>{this.realtimeInterrupted=true;if(this.currentUser&&!this.needsReauthentication&&(!this.recoveryStatus.error||this.recoveryStatus.error.includes('即時連線'))){this.recoveryStatus={...this.recoveryStatus,error:'即時連線暫時中斷，重新連線後會核對資料。',blocked:true};this.notifyListeners();}});
+  private realtimeInterrupted=false;
+  private realtimeTables:string[]=[];
+  private pageReadEpoch=0;
+  getPageReadEpoch(){return this.pageReadEpoch;}
+  private foreground=true;
+  private online=true;
+  private activityListeners=new Set<(active:boolean)=>void>();
+  private bufferedChanges:{table:string;payload:any}[]=[];
+  private pageRefreshers=new Set<{page:string;identity:string;run:()=>Promise<unknown>;allowed:()=>boolean}>();
+  private visiblePeriods=new Map<string,{start:string;end:string}>();
+  private visibleStatistics=new Map<string,{kind:'doctor'|'radiographer'|'healthMgmt';ranges:StatisticsRange[]}>();
+  private recoveryStatus={refreshing:false,error:'',blocked:false,lastSuccess:0};
+  private recoveryPromise:Promise<void>|null=null;
+  private recoveryTimer:ReturnType<typeof setTimeout>|undefined;
+  private recoveryResolve:(()=>void)|undefined;
+  private lastRecoveryKey='';
+  private lastRecoveryTime=0;
+  private needsReauthentication=false;
 
   constructor() {
     // We do not load in constructor anymore because it needs to be async
@@ -281,41 +302,6 @@ class Store {
     return [...this.operationLogs];
   }
 
-  private async loadOperationLogsFromServer() {
-    try {
-      const { data, error } = await supabase
-        .from("operation_logs")
-        .select("*")
-        .order("timestamp", { ascending: false })
-        .limit(1000);
-
-      if (error) {
-        throw error;
-      }
-
-      if (data) {
-        this.operationLogs = (data as any[]).map((row) => ({
-          id: row.id,
-          timestamp: row.timestamp,
-          userId: row.user_id || row.userId,
-          userName: row.user_name || row.userName,
-          operation: row.operation,
-          module: row.module,
-          details: row.details,
-        }));
-        try {
-          if (!isDeveloperSandboxActive()) {
-            localStorage.setItem("operation_logs", JSON.stringify(this.operationLogs));
-          }
-        } catch (e) {
-          console.warn("Failed to cache operation logs to localStorage:", e);
-        }
-      }
-    } catch (e) {
-      console.error("Failed to load operation logs from Supabase:", e);
-    }
-  }
-
   private async fetchPaginated(
     tableName: string,
     queryModifier?: (query: any) => any,
@@ -385,9 +371,7 @@ class Store {
   }
 
   private async fetchWorkloadsByRange(startMonth: string, endMonth: string) {
-    const startY = parseInt(startMonth.split("-")[0]);
-    const endY = parseInt(endMonth.split("-")[0]);
-    return this.fetchPaginated("radiographer_workload", (q) => q.gte("year", startY).lte("year", endY));
+    return this.fetchPaginated("radiographer_workload",q=>q.or(workloadMonthFilter(startMonth,endMonth)).order("year").order("month").order("id"));
   }
   
   private async fetchLeavesByRange(startDate: string, _endDate: string) {
@@ -412,14 +396,16 @@ class Store {
 
   // Statistics have their own coverage: the schedule's rolling-window marker
   // does not prove that all sources required by a personal cycle are loaded.
+  private pendingStatisticsReads=0;
   private statisticsCoverage = new Map<string, StatisticsRange[]>();
   private statisticsLoadQueue: Promise<void> = Promise.resolve();
   private statisticsSession = 0;
 
   loadStatisticsRanges(kind: "radiographer" | "doctor" | "healthMgmt", ranges: StatisticsRange[], force = false): Promise<void> {
     if (isDeveloperSandboxActive()) return Promise.resolve();
+    this.visibleStatistics.set(this.activeDataPage,{kind,ranges:mergeStatisticsRanges(ranges)});
     const actor = this.currentUser;
-    const session = this.statisticsSession;
+    const session = this.statisticsSession;this.pendingStatisticsReads++;
     const identity = () => JSON.stringify([this.currentUser?.id, this.currentUser?.role,
       [...(this.currentUser?.permissions || [])].sort(), this.currentUser?.isRadiographer,this.currentUser?.isHealthMgmt,this.currentUser?.healthMgmtLocation]);
     const scope = identity();
@@ -479,82 +465,62 @@ class Store {
         this.notifyListeners();
       }
     });
-    this.statisticsLoadQueue = run;
-    return run;
+    const tracked=run.finally(()=>{if(session===this.statisticsSession){this.pendingStatisticsReads=Math.max(0,this.pendingStatisticsReads-1);this.flushPageChanges();}});
+    this.statisticsLoadQueue = tracked;
+    return tracked;
   }
 
-  async loadDataForMonth(year: number, month: number, options?: { requireComplete?: boolean }) {
-    const monthStr = `${year}-${String(month).padStart(2, '0')}`;
-    if (this.loadedMonths.has(monthStr)) return;
-    
-    console.log(`[Store] Lazy loading data for ${monthStr}...`);
-    const date = new Date(year, month - 1, 1);
-    const { startDate, endDate, startMonth, endMonth } = this.getWindowDates(date);
-    
-    
-    const user = this.currentUser;
-    const perms = user?.permissions || [];
-    const role = user?.role;
-    const isAdmin = role === "SYSTEM_ADMIN" || role === "SUPERVISOR";
-    
-    let shiftsReq = Promise.resolve({ data: null }), leavesReq = Promise.resolve({ data: null }), workloadsReq = Promise.resolve({ data: null }),
-        docShiftsReq = Promise.resolve({ data: null }), hmShiftsReq = Promise.resolve({ data: null }), aneShiftsReq = Promise.resolve({ data: null }),
-        meetingRoomsReq = Promise.resolve({ data: null });
-        
-    const canViewCloud = perms.includes(PERMISSIONS.VIEW_CLOUD_SCHEDULE) || 
-      perms.includes(PERMISSIONS.VIEW_DASHBOARD_STAFF) ||
-      perms.includes(PERMISSIONS.VIEW_DASHBOARD_STATION) ||
-      perms.includes(PERMISSIONS.VIEW_DASHBOARD_TODAY) ||
-      user?.isRadiographer || isAdmin;
-    const canViewPhysician = perms.includes(PERMISSIONS.VIEW_PHYSICIAN);
-    const canViewHM = perms.includes(PERMISSIONS.VIEW_HEALTH_MGMT) || isAdmin;
+  private pageLoads=new Map<string,{pending:number;error:string;year:number;month:number}>();
+  getPageLoadStatus(page:string){return this.pageLoads.get(page)||{pending:0,error:'',year:0,month:0};}
 
-    if (canViewCloud) {
-      shiftsReq = this.fetchShiftsByRange(startDate, endDate);
-      leavesReq = this.fetchLeavesByRange(startDate, endDate);
-      workloadsReq = this.fetchWorkloadsByRange(startMonth, endMonth);
-    } else if (canViewPhysician) {
-      shiftsReq = this.fetchShiftsByRange(startDate, endDate, (q) => q.or('station.ilike.%主%,station.ilike.%輔%,station.ilike.%場控%,specialRoles.cs.["輔班"]'));
-    }
+  async loadPageDateRange(start:string,end:string,page=this.activeDataPage){
+    this.visiblePeriods.set(page,{start,end});
+    await Promise.all(visibleMonthKeys(start,end).map(key=>{const [year,month]=key.split('-').map(Number);return this.loadDataForMonth(year,month,{requireComplete:true,page,trackView:false});}));
+  }
 
-    if (canViewPhysician || isAdmin || role === "FINANCE") {
-      docShiftsReq = this.fetchDoctorShiftsByRange(startDate, endDate);
-    }
+  loadDataForMonth(year:number,month:number,options?:{requireComplete?:boolean;page?:string;trackView?:boolean}):Promise<void>{
+    const user=this.currentUser;if(!user)return Promise.reject(new Error("請先登入再載入班表"));
+    const page=options?.page||this.activeDataPage,identity=dataUserKey(user),session=this.statisticsSession;
+    const window=pageDateWindow(year,month,page,this.settings);
+    if(options?.trackView!==false)this.visiblePeriods.set(page,{start:window.startDate,end:window.endDate});
+    const key=JSON.stringify([identity,page,year,month,window]);
+    if(this.moduleMonths.has(key))return Promise.resolve();
+    const oldStatus=this.getPageLoadStatus(page);
+    this.pageLoads.set(page,{pending:oldStatus.pending+1,error:'',year,month});this.notifyListeners();
+    const run=this.dataLoadQueue.catch(()=>{}).then(async()=>{
+      if(this.moduleMonths.has(key))return;
+      const assertActor=()=>{if(session!==this.statisticsSession||dataUserKey(this.currentUser)!==identity)throw new Error("登入已變更，請重新載入畫面。");};
+      assertActor();
+      await this.readPageMonth(year,month,page,assertActor);assertActor();
+      this.moduleMonths.add(key);this.loadedMonths.add(`${year}-${String(month).padStart(2,'0')}`);
+    });
+    const tracked=run.catch(error=>{
+      if(session===this.statisticsSession){const status=this.getPageLoadStatus(page);if(status.year===year&&status.month===month)this.pageLoads.set(page,{...status,error:error.message||'資料讀取失敗'});}
+      throw error;
+    }).finally(()=>{
+      if(session===this.statisticsSession){const status=this.getPageLoadStatus(page);this.pageLoads.set(page,{...status,pending:Math.max(0,status.pending-1)});this.flushPageChanges();this.notifyListeners();}
+    });
+    this.dataLoadQueue=tracked;return tracked;
+  }
 
-    if (canViewHM) {
-      hmShiftsReq = this.fetchHealthMgmtShiftsByRange(startDate, endDate);
-    } else if (canViewPhysician) {
-      hmShiftsReq = this.fetchHealthMgmtShiftsByRange(startDate, endDate, (q) => q.or('task.ilike.%主控%,station.ilike.%主控%,task.ilike.%輔控%,station.ilike.%輔控%'));
-    }
-    if (perms.includes(PERMISSIONS.VIEW_ANESTHESIA) || isAdmin) {
-      aneShiftsReq = this.fetchAnesthesiaShiftsByRange(startDate, endDate);
-    }
-    if (perms.includes(PERMISSIONS.VIEW_MEETING_ROOM) || isAdmin) {
-      meetingRoomsReq = this.fetchMeetingRoomsByRange(startDate, endDate);
-    }
-
-    let assistantReq = Promise.resolve({});
-    if (canViewCloud || canViewPhysician) {
-      assistantReq = fetchAssistantData();
-    }
-
-    let geneReq = supabase
-      .from("gene_appointments")
-      .select("*")
-      .gte("date", startDate)
-      .lte("date", endDate);
-
-    const [shiftsRes, hmShiftsRes, dShiftsRes, aneShiftsRes, workloadsRes, leavesRes, meetingRoomsRes, assistantRes, geneRes] = await Promise.all([
-      shiftsReq, hmShiftsReq, docShiftsReq, aneShiftsReq, workloadsReq, leavesReq, meetingRoomsReq, assistantReq, geneReq
-    ]);
-
-    if (options?.requireComplete) {
-      const failed = [shiftsRes, dShiftsRes, leavesRes].find(
-        (result) => "error" in result && result.error,
-      );
-      if (failed) throw new Error(`${monthStr} 班表資料載入失敗，請重試。`);
-    }
-
+  private async readPageMonth(year:number,month:number,page:string,assertActor:()=>void){
+    const {startDate,endDate,startMonth,endMonth}=pageDateWindow(year,month,page,this.settings);
+    const plan=pageDataPlan(this.currentUser!,page);
+    const empty=()=>Promise.resolve({data:null,error:null});
+    const shiftsReq=plan.radio?this.fetchShiftsByRange(startDate,endDate):plan.radioSupport?this.fetchShiftsByRange(startDate,endDate,q=>q.or('station.ilike.%主%,station.ilike.%輔%,station.ilike.%場控%,specialRoles.cs.["輔班"]')):empty();
+    const hmShiftsReq=plan.hm?this.fetchHealthMgmtShiftsByRange(startDate,endDate):plan.hmSupport?this.fetchHealthMgmtShiftsByRange(startDate,endDate,q=>q.or('task.ilike.%主控%,station.ilike.%主控%,task.ilike.%輔控%,station.ilike.%輔控%,task.ilike.%專案%')):empty();
+    const dShiftsReq=plan.doctorShifts?this.fetchDoctorShiftsByRange(startDate,endDate):empty();
+    const aneShiftsReq=plan.anesthesia?this.fetchAnesthesiaShiftsByRange(startDate,endDate):empty();
+    const workloadsReq=plan.workloads?this.fetchWorkloadsByRange(startMonth,endMonth):empty();
+    const leavesReq=plan.leaves?this.fetchLeavesByRange(startDate,endDate):empty();
+    const meetingRoomsReq=plan.meeting?this.fetchMeetingRoomsByRange(startDate,endDate):empty();
+    const geneReq=plan.gene?this.fetchPaginated('gene_appointments',q=>q.gte('date',startDate).lte('date',endDate).order('id')):empty();
+    const assistantReq=plan.assistants?fetchAssistantData():Promise.resolve({});
+    const [shiftsRes,hmShiftsRes,dShiftsRes,aneShiftsRes,workloadsRes,leavesRes,meetingRoomsRes,assistantRes,geneRes]=await Promise.all([shiftsReq,hmShiftsReq,dShiftsReq,aneShiftsReq,workloadsReq,leavesReq,meetingRoomsReq,assistantReq,geneReq]);
+    assertActor();
+    const failed=[shiftsRes,hmShiftsRes,dShiftsRes,aneShiftsRes,workloadsRes,leavesRes,meetingRoomsRes,geneRes].find(result=>result.error);
+    if(failed)throw new Error(`班表資料未完整載入：${failed.error?.message||'請重試'}`);
+    if(plan.cloud){await this.loadCloudScheduleData(startDate,endDate,assertActor);assertActor();}
     const merge = (existing: any[], incoming: any[]) => {
       const incomingIds = new Set(incoming.map(i => i.id));
       return [...existing.filter(e => !incomingIds.has(e.id)), ...incoming];
@@ -566,7 +532,7 @@ class Store {
 
     if (shiftsRes.data) {
       const parsed = shiftsRes.data.map((s: any) => { const m = {...s}; this.mapFromDbFields(m); return m; });
-      this.shifts = merge(this.shifts, parsed);
+      this.shifts = plan.radio?merge(this.shifts.filter(row=>row.date<startDate||row.date>endDate),parsed):merge(this.shifts,parsed);
     }
     if (hmShiftsRes.data) {
       const parsed = hmShiftsRes.data.map((s: any) => {
@@ -576,15 +542,15 @@ class Store {
         m.task = task || undefined; m.location = location;
         return m;
       });
-      this.healthMgmtShifts = merge(this.healthMgmtShifts, parsed);
+      this.healthMgmtShifts = plan.hmSupport&&!plan.hm?merge(this.healthMgmtShifts,parsed):merge(this.healthMgmtShifts.filter(row=>row.date<startDate||row.date>endDate),parsed);
     }
     if (dShiftsRes.data) {
       const parsed = dShiftsRes.data.map((s: any) => { const m = {...s}; this.mapFromDbFields(m); return m; });
-      this.doctorShifts = merge(this.doctorShifts, parsed);
+      this.doctorShifts = merge(this.doctorShifts.filter(row=>row.date<startDate||row.date>endDate),parsed);
     }
     if (aneShiftsRes.data) {
       const parsed = aneShiftsRes.data.map((s: any) => { const m = {...s}; this.mapFromDbFields(m); return m; });
-      this.anesthesiaShifts = merge(this.anesthesiaShifts, parsed);
+      this.anesthesiaShifts = merge(this.anesthesiaShifts.filter(row=>row.date<startDate||row.date>endDate),parsed);
     }
     if (workloadsRes.data) {
       const parsed = workloadsRes.data.map((w: any) => ({
@@ -642,7 +608,7 @@ class Store {
           bmdTeaching: w.bmdTeaching || w.bmd_teaching || 0,
           ctaTeaching: w.ctaTeaching || w.cta_teaching || 0,
       }));
-      this.workloads = merge(this.workloads, parsed);
+      this.workloads = merge(this.workloads.filter(row=>row.date<startMonth||row.date>endMonth), parsed);
     }
     if (leavesRes.data) {
       const parsed = leavesRes.data.map((l: any) => { const m = {...l}; this.mapFromDbFields(m); return m; });
@@ -650,15 +616,14 @@ class Store {
     }
     if (geneRes.data) {
         const parsed = geneRes.data.map((b) => { const m = {...b}; this.mapFromDbFields(m); return m; });
-        this.geneAppointments = merge(this.geneAppointments, parsed);
+        this.geneAppointments = merge(this.geneAppointments.filter(row=>row.date<startDate||row.date>endDate),parsed);
       }
       
       if (meetingRoomsRes.data) {
       const parsed = meetingRoomsRes.data.map((b: any) => { const m = {...b}; this.mapFromDbFields(m); return m; });
-      this.meetingRoomBookings = merge(this.meetingRoomBookings, parsed);
+      this.meetingRoomBookings = merge(this.meetingRoomBookings.filter(row=>row.date<startDate||row.date>endDate),parsed);
     }
     
-    this.loadedMonths.add(monthStr);
     this.notifyListeners();
   }
 
@@ -682,17 +647,6 @@ class Store {
 
   private async loadAuthData() {
     this.authLoadError = null;
-
-    try {
-      const logsData = localStorage.getItem("operation_logs");
-      if (logsData) {
-        this.operationLogs = JSON.parse(logsData);
-      }
-    } catch (e) {
-      console.warn("Failed to load operation logs from localStorage:", e);
-    }
-    await this.loadOperationLogsFromServer();
-    this.setupRealtimeSubscription();
 
     try {
       console.log("[Store] Loading Auth Data from Supabase...");
@@ -825,208 +779,79 @@ class Store {
     }
   }
 
-  async initializeDataForUser(user: User, force: boolean = false) {
-    if (isDeveloperSandboxActive() && this.subscription) {
-      await supabase.removeChannel(this.subscription);
-      this.subscription = null;
+  private activeDataPage="dashboard";
+  private moduleIdentity="";
+  private initializedPages=new Set<string>();
+  private moduleMonths=new Set<string>();
+  private moduleMetadata=new Set<string>();
+  private moduleRequests=new Map<string,Promise<void>>();
+  private dataLoadQueue:Promise<void>=Promise.resolve();
+
+  private resetModuleData(){
+    this.pageReadEpoch++;
+    void this.realtime.stop();this.realtimeTables=[];this.bufferedChanges=[];this.visiblePeriods.clear();this.visibleStatistics.clear();
+    if(this.recoveryTimer)clearTimeout(this.recoveryTimer);this.recoveryTimer=undefined;this.recoveryResolve?.();this.recoveryResolve=undefined;this.recoveryPromise=null;
+    this.recoveryStatus={refreshing:false,error:'',blocked:false,lastSuccess:0};this.lastRecoveryKey='';this.lastRecoveryTime=0;this.needsReauthentication=false;
+    this.statisticsSession++;this.pendingStatisticsReads=0;this.statisticsCoverage.clear();this.loadedMonths.clear();
+    this.initializedPages.clear();this.moduleMonths.clear();this.moduleMetadata.clear();this.moduleRequests.clear();this.pageLoads.clear();
+    this.shifts=[];this.leaves=[];this.workloads=[];this.doctors=[];this.doctorShifts=[];
+    this.healthMgmtStaff=[];this.healthMgmtShifts=[];this.anesthesiaStaff=[];this.anesthesiaShifts=[];
+    this.meetingRoomBookings=[];this.geneAppointments=[];this.cloudScheduleEntries=[];this.reportAssistants=[];this.assistantShifts={};this.operationLogs=[];
+  }
+
+  async initializeDataForUser(user:User,force=false,page?:string,refreshOptions?:{visibleOnly?:boolean}){
+    if(this.needsReauthentication)throw new Error('帳號或權限已變更，請重新登入後繼續');
+    const identity=dataUserKey(user);
+    if(this.moduleIdentity!==identity){this.resetModuleData();this.moduleIdentity=identity;this.activeDataPage=page||landingPage(user);}
+    if(page&&page!==this.activeDataPage&&this.recoveryPromise)this.cancelPageRecovery();
+    this.activeDataPage=page||this.activeDataPage;
+    const target=this.activeDataPage,now=new Date(),key=`${identity}:${target}:${now.getFullYear()}-${now.getMonth()+1}`;
+    const startingSession=this.statisticsSession;
+    await this.setupRealtimeSubscription();
+    if(startingSession!==this.statisticsSession||dataUserKey(this.currentUser)!==identity)throw new Error('登入已變更，請重新載入畫面。');
+    const pending=this.moduleRequests.get(key);if(pending)return pending;
+    if(!force&&this.initializedPages.has(key))return;
+    let forceMonths=force?[...this.moduleMonths].map(value=>JSON.parse(value)).filter(value=>value[0]===identity&&value[1]===target).map(value=>({year:value[2] as number,month:value[3] as number})):[];
+    const statisticsKind=['dashboard','statistics','skill_dashboard'].includes(target)?'radiographer':['physician_schedule','doctor_statistics','cloud_schedule'].includes(target)?'doctor':target==='health_mgmt_statistics'?'healthMgmt':null;
+    let forceRanges=force&&statisticsKind?mergeStatisticsRanges([...this.statisticsCoverage].filter(([key])=>key.endsWith(`:${statisticsKind}`)).flatMap(([,ranges])=>ranges)):[];
+    if(force&&refreshOptions?.visibleOnly){
+      const visible=this.visiblePeriods.get(target),statistics=this.visibleStatistics.get(target);
+      forceRanges=statistics?.kind===statisticsKind?statistics.ranges:[];
+      forceMonths=visible?visibleMonthKeys(visible.start,visible.end).map(key=>{const [year,month]=key.split('-').map(Number);return {year,month};}):forceRanges.length?[]:[{year:now.getFullYear(),month:now.getMonth()+1}];
     }
-    this.statisticsSession++;
-    this.statisticsCoverage.clear();
-    this.loadedMonths.clear();
-    console.log(`[Store] Loading module data for user ${user.name}...`);
-    const now = new Date();
-    const { startDate, endDate, startMonth, endMonth } = this.getWindowDates(now);
-
-
-    const perms = user.permissions || [];
-    const role = user.role;
-    const isAdmin = role === "SYSTEM_ADMIN" || role === "SUPERVISOR";
-    
-    let shiftsReq = Promise.resolve({ data: null }), leavesReq = Promise.resolve({ data: null }), workloadsReq = Promise.resolve({ data: null }),
-        docReq = Promise.resolve({ data: null }), docShiftsReq = Promise.resolve({ data: null }), hmStaffReq = Promise.resolve({ data: null }),
-        hmShiftsReq = Promise.resolve({ data: null }), aneStaffReq = Promise.resolve({ data: null }), aneShiftsReq = Promise.resolve({ data: null }),
-        meetingRoomsReq = Promise.resolve({ data: null });
-
-    const canViewCloud = perms.includes(PERMISSIONS.VIEW_CLOUD_SCHEDULE) || 
-      perms.includes(PERMISSIONS.VIEW_DASHBOARD_STAFF) ||
-      perms.includes(PERMISSIONS.VIEW_DASHBOARD_STATION) ||
-      perms.includes(PERMISSIONS.VIEW_DASHBOARD_TODAY) ||
-      user.isRadiographer || isAdmin;
-    const canViewPhysician = perms.includes(PERMISSIONS.VIEW_PHYSICIAN);
-    const canViewHM = perms.includes(PERMISSIONS.VIEW_HEALTH_MGMT) || isAdmin;
-
-    if (canViewCloud) {
-      shiftsReq = this.fetchShiftsByRange(startDate, endDate);
-      leavesReq = this.fetchLeavesByRange(startDate, endDate);
-      workloadsReq = this.fetchWorkloadsByRange(startMonth, endMonth);
-    } else if (canViewPhysician) {
-      shiftsReq = this.fetchShiftsByRange(startDate, endDate, (q) => q.or('station.ilike.%主%,station.ilike.%輔%,station.ilike.%場控%,specialRoles.cs.["輔班"]'));
+    if(force){
+      this.statisticsSession++;this.pendingStatisticsReads=0;this.pageLoads.clear();this.moduleRequests.clear();
+      this.initializedPages.clear();this.moduleMetadata.clear();this.moduleMonths.clear();this.loadedMonths.clear();this.statisticsCoverage.clear();
     }
-
-    if (canViewPhysician || isAdmin || role === "FINANCE") {
-      docReq = this.fetchPaginated("doctors");
-      docShiftsReq = this.fetchDoctorShiftsByRange(startDate, endDate);
-    }
-
-    if (canViewHM) {
-      hmStaffReq = this.fetchPaginated("health_mgmt_staff");
-      hmShiftsReq = this.fetchHealthMgmtShiftsByRange(startDate, endDate);
-    } else if (canViewPhysician) {
-      hmStaffReq = this.fetchPaginated("health_mgmt_staff"); // Required for names in PhysicianSchedule
-      hmShiftsReq = this.fetchHealthMgmtShiftsByRange(startDate, endDate, (q) => q.or('task.ilike.%主控%,station.ilike.%主控%,task.ilike.%輔控%,station.ilike.%輔控%'));
-    }
-    if (perms.includes(PERMISSIONS.VIEW_ANESTHESIA) || isAdmin) {
-      aneStaffReq = this.fetchPaginated("anesthesia_staff");
-      aneShiftsReq = this.fetchAnesthesiaShiftsByRange(startDate, endDate);
-    }
-    if (perms.includes(PERMISSIONS.VIEW_MEETING_ROOM) || isAdmin) {
-      meetingRoomsReq = this.fetchMeetingRoomsByRange(startDate, endDate);
-    }
-
-    let assistantReq = Promise.resolve({});
-    if (canViewCloud || canViewPhysician) {
-      assistantReq = fetchAssistantData();
-    }
-
-    let geneReq = supabase
-      .from("gene_appointments")
-      .select("*")
-      .gte("date", startDate)
-      .lte("date", endDate);
-
-    try {
-      const [shiftsRes, leavesRes, workloadsRes, doctorsRes, dShiftsRes, hmStaffRes, hmShiftsRes, anesthesiaStaffRes, anesthesiaShiftsRes, meetingRoomsRes, assistantRes, geneRes] = await Promise.all([
-        shiftsReq, leavesReq, workloadsReq, docReq, docShiftsReq, hmStaffReq, hmShiftsReq, aneStaffReq, aneShiftsReq, meetingRoomsReq, assistantReq, geneReq
-      ]);
-
-      if (Object.keys(assistantRes).length > 0) {
-        this.assistantShifts = { ...this.assistantShifts, ...assistantRes };
+    const session=this.statisticsSession;
+    const assertActor=()=>{if(session!==this.statisticsSession||dataUserKey(this.currentUser)!==identity)throw new Error("登入已變更，請重新載入畫面。");};
+    const plan=pageDataPlan(user,target);
+    const run=(async()=>{
+      assertActor();
+      // Keep the global pending-leave badge accurate without downloading the radiographer module.
+      if(!plan.leaves&&(user.isRadiographer||[UserRole.SYSTEM_ADMIN,UserRole.SUPERVISOR].includes(user.role))&&!this.moduleMetadata.has('pending-leaves')){
+        const pendingLeaves=await this.fetchPaginated('leaves',query=>query.or(`status.eq.${LeaveStatus.PENDING},targetApproval.eq.PENDING`).order('id'));assertActor();
+        if(pendingLeaves.error)throw new Error(`待核准通知讀取失敗：${pendingLeaves.error.message}`);
+        const records=pendingLeaves.data.map((row:any)=>{const mapped={...row};this.mapFromDbFields(mapped);return mapped;});
+        this.leaves=[...this.leaves.filter(row=>row.status!==LeaveStatus.PENDING&&row.targetApproval!=='PENDING'),...records];this.moduleMetadata.add('pending-leaves');
       }
-
-      if (shiftsRes.data) {
-        const uniqueShiftsMap = new Map();
-        shiftsRes.data.forEach((s: any) => {
-          const mappedShift = { ...s };
-          this.mapFromDbFields(mappedShift);
-          const key = `${mappedShift.userId}-${mappedShift.date}`;
-          const existing = uniqueShiftsMap.get(key);
-          if (!existing) uniqueShiftsMap.set(key, mappedShift);
-          else if (!existing.id.includes(" ") && mappedShift.id.includes(" ")) {}
-          else uniqueShiftsMap.set(key, mappedShift);
-        });
-        this.shifts = Array.from(uniqueShiftsMap.values());
+      for(const [needed,table] of [[plan.doctors,'doctors'],[plan.hmStaff,'health_mgmt_staff'],[plan.anesthesia,'anesthesia_staff']] as const){
+        if(!needed||!force&&this.moduleMetadata.has(table))continue;
+        const result=await this.fetchPaginated(table);assertActor();
+        if(result.error)throw new Error(`人員資料載入失敗：${result.error.message}`);
+        const rows=result.data.map((row:any)=>{const mapped={...row};this.mapFromDbFields(mapped);return mapped;});
+        if(table==='doctors')this.doctors=rows.map((row:any)=>({...row,capabilities:row.capabilities||[],locations:row.locations||[]}));
+        if(table==='health_mgmt_staff')this.healthMgmtStaff=rows;
+        if(table==='anesthesia_staff')this.anesthesiaStaff=rows;
+        this.moduleMetadata.add(table);
       }
-
-      if (leavesRes.data) {
-        this.leaves = leavesRes.data.map((l: any) => { const m = {...l}; this.mapFromDbFields(m); return m; });
-      }
-
-      if (geneRes.data) {
-        this.geneAppointments = geneRes.data.map((b: any) => { const m = {...b}; this.mapFromDbFields(m); return m; });
-      }
-
-      if (workloadsRes.data) {
-        this.workloads = workloadsRes.data.map((w: any) => ({
-          id: w.id,
-          year: w.year,
-          month: w.month,
-          date: w.year && w.month ? `${w.year}-${String(w.month).padStart(2, "0")}` : "",
-          radiographerName: w.radiographerName || w.radiographer_name || "",
-          mr: w.mr || 0,
-          mrLargeMale: w.mrLargeMale || w.mr_large_male || 0,
-          mrLargeFemale: w.mrLargeFemale || w.mr_large_female || 0,
-          mrMedium: w.mrMedium || w.mr_medium || 0,
-          mrSmall: w.mrSmall || w.mr_small || 0,
-          mrPostProcessing: w.mrPostProcessing || w.mr_post_processing || 0,
-          us: w.us || 0,
-          usA: w.usA || w.us_a || 0,
-          usBreast: w.usBreast || w.us_breast || 0,
-          usHeart: w.usHeart || w.us_heart || 0,
-          usThy: w.usThy || w.us_thy || 0,
-          usCCA: w.usCCA || w.us_cca || 0,
-          usNeck: w.usNeck || w.us_neck || 0,
-          usPelvisFemale: w.usPelvisFemale || w.us_pelvis_female || 0,
-          usPelvisMale: w.usPelvisMale || w.us_pelvis_male || 0,
-          usFibrosis: w.usFibrosis || w.us_fibrosis || 0,
-          ct: w.ct || 0,
-          dx: w.dx || 0,
-          mg: w.mg || 0,
-          bmd: w.bmd || 0,
-          cta: w.cta || 0,
-          ctaPostProcessing: w.ctaPostProcessing || w.cta_post_processing || 0,
-          reportTyping: w.reportTyping || w.report_typing || w.reportEntry || w.report_entry || 0,
-          proofreader: w.proofreader || w.imageProofing || w.image_proofing || 0,
-          tsmcReport: w.tsmcReport || w.tsmc_report || 0,
-          floorControl: w.floorControl || w.floor_control || 0,
-          assist: w.assist || 0,
-          scheduler: w.scheduler || 0,
-          mrTeaching: w.mrTeaching || w.mr_teaching || 0,
-          mrLargeMaleTeaching: w.mrLargeMaleTeaching || w.mr_large_male_teaching || 0,
-          mrLargeFemaleTeaching: w.mrLargeFemaleTeaching || w.mr_large_female_teaching || 0,
-          mrMediumTeaching: w.mrMediumTeaching || w.mr_medium_teaching || 0,
-          mrSmallTeaching: w.mrSmallTeaching || w.mr_small_teaching || 0,
-          usTeaching: w.usTeaching || w.us_teaching || 0,
-          usATeaching: w.usATeaching || w.us_a_teaching || 0,
-          usBreastTeaching: w.usBreastTeaching || w.us_breast_teaching || 0,
-          usHeartTeaching: w.usHeartTeaching || w.us_heart_teaching || 0,
-          usThyTeaching: w.usThyTeaching || w.us_thy_teaching || 0,
-          usCCATeaching: w.usCCATeaching || w.us_cca_teaching || 0,
-          usNeckTeaching: w.usNeckTeaching || w.us_neck_teaching || 0,
-          usPelvisFemaleTeaching: w.usPelvisFemaleTeaching || w.us_pelvis_female_teaching || 0,
-          usPelvisMaleTeaching: w.usPelvisMaleTeaching || w.us_pelvis_male_teaching || 0,
-          usFibrosisTeaching: w.usFibrosisTeaching || w.us_fibrosis_teaching || 0,
-          ctTeaching: w.ctTeaching || w.ct_teaching || 0,
-          dxTeaching: w.dxTeaching || w.dx_teaching || 0,
-          mgTeaching: w.mgTeaching || w.mg_teaching || 0,
-          bmdTeaching: w.bmdTeaching || w.bmd_teaching || 0,
-          ctaTeaching: w.ctaTeaching || w.cta_teaching || 0,
-        }));
-      }
-
-      if (doctorsRes.data) {
-        this.doctors = doctorsRes.data.map((d: any) => { const m = {...d}; this.mapFromDbFields(m); m.capabilities = m.capabilities || []; m.locations = m.locations || []; return m; });
-      }
-
-      if (dShiftsRes.data) {
-        this.doctorShifts = dShiftsRes.data.map((s: any) => { const m = {...s}; this.mapFromDbFields(m); return m; });
-      }
-
-      if (hmStaffRes.data) {
-        this.healthMgmtStaff = hmStaffRes.data.map((s: any) => { const m = {...s}; this.mapFromDbFields(m); return m; });
-      }
-
-      if (hmShiftsRes.data) {
-        this.healthMgmtShifts = hmShiftsRes.data.map((s: any) => {
-          const m = {...s}; this.mapFromDbFields(m);
-          let task = m.task || ""; let location = undefined;
-          if (task.includes("@@")) { const p = task.split("@@"); task = p[0]; location = p[1]; }
-          m.task = task || undefined; m.location = location;
-          return m;
-        });
-      }
-
-      if (anesthesiaStaffRes.data) {
-        this.anesthesiaStaff = anesthesiaStaffRes.data.map((as: any) => ({ ...as, isActive: as.is_active, role: as.role || "VIEWER" }));
-      }
-
-      if (anesthesiaShiftsRes.data) {
-        this.anesthesiaShifts = anesthesiaShiftsRes.data.map((s: any) => { const m = {...s}; this.mapFromDbFields(m); return m; });
-      }
-
-      if (meetingRoomsRes.data) {
-        this.meetingRoomBookings = meetingRoomsRes.data.map((b: any) => { const m = {...b}; this.mapFromDbFields(m); return m; });
-      }
-
-      if (canViewCloud) {
-        await this.loadCloudScheduleData();
-      } else {
-        this.cloudScheduleEntries = [];
-      }
-
-      console.log("[Store] User specific data loaded successfully.");
-    } catch(e) {
-      console.error("[Store] Error loading user data", e);
-    }
+      const months=refreshOptions?.visibleOnly?forceMonths:[{year:now.getFullYear(),month:now.getMonth()+1},...forceMonths];
+      await Promise.all(months.map(value=>this.loadDataForMonth(value.year,value.month,{requireComplete:true,page:target,trackView:false})));assertActor();
+      if(forceRanges.length&&statisticsKind){await this.loadStatisticsRanges(statisticsKind,forceRanges,true);assertActor();}
+      this.initializedPages.add(key);this.notifyListeners();
+    })();
+    this.moduleRequests.set(key,run);
+    try{await run;}finally{if(this.moduleRequests.get(key)===run)this.moduleRequests.delete(key);this.flushPageChanges();}
   }
 
 
@@ -1364,83 +1189,100 @@ class Store {
     }
   }
 
-  // Realtime Listener Setup
-  private setupRealtimeSubscription() {
-    if (isDeveloperSandboxActive()) return;
-    if (this.subscription) return;
-
-    this.subscription = supabase
-      .channel("db_changes")
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "shifts" },
-        (payload) => this.handleRealtimeShiftUpdate(payload),
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "health_mgmt_shifts" },
-        (payload) => this.handleRealtimeHMShiftUpdate(payload),
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "health_mgmt_staff" },
-        (payload) => this.handleRealtimeHMStaffUpdate(payload),
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "users" },
-        (payload) => this.handleRealtimeUserUpdate(payload),
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "doctors" },
-        (payload) => this.handleRealtimeDoctorUpdate(payload),
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "doctor_shifts" },
-        (payload) => this.handleRealtimeDoctorShiftUpdate(payload),
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "operation_logs" },
-        (payload) => this.handleRealtimeOperationLogUpdate(payload),
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "leaves" },
-        (payload) => this.handleRealtimeLeaveUpdate(payload),
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "settings" },
-        (payload) => this.handleRealtimeSettingsUpdate(payload),
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "anesthesia_staff" },
-        (payload) => this.handleRealtimeAnesStaffUpdate(payload),
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "anesthesia_shifts" },
-        (payload) => this.handleRealtimeAnesShiftUpdate(payload),
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "meeting_room_bookings" },
-        (payload) => this.handleRealtimeMeetingRoomUpdate(payload),
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "gene_appointments" },
-        (payload) => this.handleRealtimeGeneAppointmentUpdate(payload),
-      )
-      .subscribe((status) => {
-        if (status === "SUBSCRIBED") {
-          console.log("[Realtime] Subscribed to all database changes");
-        }
-      });
+  getPageRecoveryStatus(){return this.recoveryStatus;}
+  getActiveDataPage(){return this.activeDataPage;}
+  isPageActive(){return this.foreground&&this.online;}
+  subscribePageActivity(listener:(active:boolean)=>void){this.activityListeners.add(listener);return()=>{this.activityListeners.delete(listener);};}
+  registerPageRefresher(run:()=>Promise<unknown>,allowed:()=>boolean=()=>true){
+    const entry={page:this.activeDataPage,identity:dataUserKey(this.currentUser),run,allowed};this.pageRefreshers.add(entry);return()=>{this.pageRefreshers.delete(entry);};
+  }
+  private async setupRealtimeSubscription(){
+    const user=this.currentUser;
+    if(!user||!this.foreground||!this.online||isDeveloperSandboxActive()){await this.realtime.stop();return;}
+    const tables=pageRealtimeTables(user,this.activeDataPage),newlyActive=tables.filter(table=>!this.realtimeTables.includes(table));
+    if(newlyActive.length){
+      this.initializedPages.clear();this.statisticsCoverage.clear();
+      for(const table of newlyActive)this.moduleMetadata.delete(table);
+      for(const key of this.moduleMonths){const value=JSON.parse(key);if(pageRealtimeTables(user,value[1]).some(table=>newlyActive.includes(table)))this.moduleMonths.delete(key);}
+    }
+    this.realtimeTables=tables;
+    await this.realtime.setScope(dataUserKey(user),tables);
+  }
+  setPageActivity(active:boolean,online=this.online){
+    const wasActive=this.isPageActive();this.foreground=active;this.online=online;
+    const nowActive=this.isPageActive();
+    if(!nowActive){
+      void this.realtime.stop();this.realtimeInterrupted=true;
+      if(wasActive){
+        this.pageReadEpoch++;this.statisticsSession++;this.pendingStatisticsReads=0;this.cancelPageRecovery();this.bufferedChanges=[];
+        this.initializedPages.clear();this.moduleMonths.clear();this.moduleMetadata.clear();this.statisticsCoverage.clear();this.moduleRequests.clear();this.pageLoads.clear();
+        this.dataLoadQueue=Promise.resolve();this.statisticsLoadQueue=Promise.resolve();
+      }
+    }
+    if(!online&&this.currentUser&&(!this.recoveryStatus.error||this.recoveryStatus.blocked)){this.recoveryStatus={...this.recoveryStatus,error:'目前離線，恢復連線後會重新核對資料。',blocked:true};this.notifyListeners();}
+    for(const listener of this.activityListeners)listener(nowActive);
+    if(nowActive&&!wasActive)void this.requestPageRecovery('resume');
+  }
+  private cancelPageRecovery(){
+    if(this.recoveryTimer)clearTimeout(this.recoveryTimer);this.recoveryTimer=undefined;
+    this.recoveryResolve?.();this.recoveryResolve=undefined;this.recoveryPromise=null;
+    this.recoveryStatus={...this.recoveryStatus,refreshing:false};this.notifyListeners();
+  }
+  requestPageRecovery(reason='focus'):Promise<void>{
+    const user=this.currentUser;if(!user||!this.isPageActive()||isDeveloperSandboxActive())return Promise.resolve();
+    if(this.needsReauthentication){this.recoveryStatus={...this.recoveryStatus,refreshing:false,error:'帳號或權限已變更，請重新登入後繼續',blocked:false};this.notifyListeners();return Promise.resolve();}
+    const key=`${dataUserKey(user)}:${this.activeDataPage}`;
+    if(this.recoveryPromise)return this.recoveryPromise;
+    if(reason!=='realtime'&&reason!=='manual'&&this.lastRecoveryKey===key&&Date.now()-this.lastRecoveryTime<5000&&!this.realtimeInterrupted)return Promise.resolve();
+    const page=this.activeDataPage,identity=dataUserKey(user),epoch=this.pageReadEpoch;
+    this.recoveryStatus={...this.recoveryStatus,refreshing:true,error:'',blocked:false};this.notifyListeners();
+    const pending=new Promise<void>(resolve=>{
+      this.recoveryResolve=resolve;
+      this.recoveryTimer=setTimeout(()=>{
+        this.recoveryTimer=undefined;
+        void this.recoverPage(user,page,identity,epoch).catch(error=>{
+          if(this.recoveryPromise===pending&&dataUserKey(this.currentUser)===identity&&this.activeDataPage===page){this.recoveryStatus={...this.recoveryStatus,error:error.message||'資料核對失敗，請重試',blocked:false};}
+        }).finally(()=>{
+          if(this.recoveryPromise===pending){this.recoveryPromise=null;this.recoveryResolve=undefined;this.recoveryStatus={...this.recoveryStatus,refreshing:false};this.flushPageChanges();this.notifyListeners();}
+          resolve();
+        });
+      },200);
+    });
+    this.recoveryPromise=pending;return pending;
+  }
+  private async recoverPage(user:User,page:string,identity:string,epoch:number){
+    const current=()=>epoch===this.pageReadEpoch&&dataUserKey(this.currentUser)===identity&&this.activeDataPage===page&&this.isPageActive();
+    if(!current())return;
+    if([...this.pageRefreshers].some(entry=>entry.page===page&&entry.identity===identity&&!entry.allowed())){
+      this.recoveryStatus={...this.recoveryStatus,blocked:true,error:'有未儲存的變更，請先儲存或放棄，再重新核對資料。'};return;
+    }
+    if(user.authUserId){const result=await supabase.auth.getUser();if(!current())return;if(result.error||result.data.user?.id!==user.authUserId){this.needsReauthentication=true;throw new Error('安全登入已變更，請重新登入後繼續');}}
+    await this.initializeAuthData(true);if(!current())return;
+    if(this.authLoadError)throw new Error(this.authLoadError);
+    const latest=this.users.find(person=>person.id===user.id);
+    if(!latest||latest.isActive===false||latest.mustChangePassword||dataUserKey(latest)!==identity){this.needsReauthentication=true;void this.realtime.stop();throw new Error('帳號或權限已變更，請重新登入後繼續');}
+    await this.initializeDataForUser(user,true,page,{visibleOnly:true});if(!current())return;
+    await Promise.all([...this.pageRefreshers].filter(entry=>entry.page===page&&entry.identity===identity).map(entry=>this.pageRefreshers.has(entry)?entry.run():Promise.resolve()));
+    if(!current())return;
+    this.realtimeInterrupted=!this.realtime.isConnected;this.lastRecoveryKey=`${identity}:${page}`;this.lastRecoveryTime=Date.now();
+    this.recoveryStatus={refreshing:true,error:this.realtimeInterrupted?'目前資料已核對，即時連線仍在重連。':'',blocked:this.realtimeInterrupted,lastSuccess:Date.now()};
+  }
+  private receivePageChange(table:string,payload:any){
+    if(this.pendingStatisticsReads||this.moduleRequests.size||this.getPageLoadStatus(this.activeDataPage).pending||this.recoveryStatus.refreshing){this.bufferedChanges.push({table,payload});return;}
+    this.applyPageChange(table,payload);
+  }
+  private flushPageChanges(){
+    if(this.pendingStatisticsReads||this.moduleRequests.size||this.getPageLoadStatus(this.activeDataPage).pending||this.recoveryStatus.refreshing)return;
+    const changes=this.bufferedChanges.splice(0);for(const change of changes)this.applyPageChange(change.table,change.payload);
+  }
+  private applyPageChange(table:string,payload:any){
+    const handlers:Record<string,(value:any)=>void>={shifts:value=>this.handleRealtimeShiftUpdate(value),health_mgmt_shifts:value=>this.handleRealtimeHMShiftUpdate(value),health_mgmt_staff:value=>this.handleRealtimeHMStaffUpdate(value),doctors:value=>this.handleRealtimeDoctorUpdate(value),doctor_shifts:value=>this.handleRealtimeDoctorShiftUpdate(value),leaves:value=>this.handleRealtimeLeaveUpdate(value),settings:value=>this.handleRealtimeSettingsUpdate(value),anesthesia_staff:value=>this.handleRealtimeAnesStaffUpdate(value),anesthesia_shifts:value=>this.handleRealtimeAnesShiftUpdate(value),meeting_room_bookings:value=>this.handleRealtimeMeetingRoomUpdate(value),gene_appointments:value=>this.handleRealtimeGeneAppointmentUpdate(value)};
+    if(table==='cloud_schedule_entries'){
+      const row=payload.new||{},old=payload.old||{};this.cloudScheduleEntries=this.cloudScheduleEntries.filter(entry=>entry.id!==(row.id||old.id));
+      if(payload.eventType!=='DELETE')this.cloudScheduleEntries.push({id:row.id,date:row.date,doctorId:row.doctor_id,assistantIds:row.assistant_ids||[],proofreaderUserId:row.proofreader_user_id});this.notifyListeners();return;
+    }
+    if(table==='administrative_shifts'||table==='administrative_staff'){void this.requestPageRecovery('realtime');return;}
+    handlers[table]?.(payload);
   }
 
   private handleRealtimeShiftUpdate(payload: any) {
@@ -2163,6 +2005,7 @@ class Store {
     this.statisticsSession++;
     this.statisticsCoverage.clear();
     this.loadedMonths.clear();
+    this.resetModuleData();this.moduleIdentity="";
     this.currentUser = null;
   }
 
@@ -5877,61 +5720,15 @@ class Store {
     }
   }
 
-  private async loadCloudScheduleData() {
-    try {
-      const [assistantsRes, entriesRes] = await Promise.all([
-        supabase.from("report_assistants").select("*"), // 移除排序以防欄位錯誤
-        this.fetchPaginated("cloud_schedule_entries"),
-      ]);
-
-      console.log("[DEBUG] assistantsRes raw:", {
-        status: assistantsRes.status,
-        statusText: assistantsRes.statusText,
-        data: assistantsRes.data,
-        error: assistantsRes.error,
-      });
-
-      if (assistantsRes.error)
-        console.error(
-          "[Store] report_assistants fetch error:",
-          assistantsRes.error,
-        );
-      if (entriesRes.error)
-        console.error(
-          "[Store] cloud_schedule_entries fetch error:",
-          entriesRes.error,
-        );
-      if (assistantsRes.data) {
-        console.log(
-          `[Store] Loaded ${assistantsRes.data.length} assistants from DB.`,
-        );
-        this.reportAssistants = assistantsRes.data.map((a: any) => ({
-          id: a.id,
-          name: a.name,
-          color: a.color,
-          isActive: a.is_active,
-        }));
-      } else {
-        console.warn("[Store] No assistant data returned from DB.");
-      }
-      if (entriesRes.data) {
-        this.cloudScheduleEntries = entriesRes.data.map((e: any) => ({
-          id: e.id,
-          date: e.date,
-          doctorId: e.doctor_id,
-          assistantIds: e.assistant_ids || [],
-          proofreaderUserId: e.proofreader_user_id,
-        }));
-        console.log(
-          `[Store] Loaded ${this.cloudScheduleEntries.length} cloud schedule entries.`,
-        );
-      }
-    } catch (e) {
-      console.warn(
-        "[Store] loadCloudScheduleData failed (tables may not exist yet)",
-        e,
-      );
-    }
+  private async loadCloudScheduleData(startDate:string,endDate:string,assertActor:()=>void){
+    const [assistants,entries]=await Promise.all([
+      this.fetchPaginated('report_assistants'),
+      this.fetchPaginated('cloud_schedule_entries',q=>q.gte('date',startDate).lte('date',endDate).order('id')),
+    ]);
+    assertActor();
+    if(assistants.error||entries.error)throw new Error(`影像雲資料載入失敗：${assistants.error?.message||entries.error?.message}`);
+    this.reportAssistants=assistants.data.map((row:any)=>({id:row.id,name:row.name,color:row.color,isActive:row.is_active}));
+    this.cloudScheduleEntries=[...this.cloudScheduleEntries.filter(row=>row.date<startDate||row.date>endDate),...entries.data.map((row:any)=>({id:row.id,date:row.date,doctorId:row.doctor_id,assistantIds:row.assistant_ids||[],proofreaderUserId:row.proofreader_user_id}))];
   }
 
   getStationNote(date: string, station: string): string {

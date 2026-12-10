@@ -1,3 +1,4 @@
+import {db} from "../../services/store";
 import {formatHealthMgmtSlotLineSummary,healthMgmtPendingQuestion} from '../../services/healthMgmtLoadLineSummary';
 import HealthMgmtSlotLineReport from './HealthMgmtSlotLineReport';
 import React,{useEffect,useState} from 'react';
@@ -12,8 +13,19 @@ export default function HealthMgmtLoad({dates,location,shifts,staff,authUserId,c
  const [rows,setRows]=useState<HMLoadSnapshot[]>([]),[days,setDays]=useState<HMLoadSyncDay[]>([]),[error,setError]=useState(''),[loading,setLoading]=useState(false),[refresh,setRefresh]=useState(0);
  const [selected,setSelected]=useState<{date:string;location:HealthMgmtCampus}|null>(null);
  const from=dates[0]||'',to=dates.at(-1)||'';
- useEffect(()=>{if(!from||!to)return;const controller=new AbortController();setLoading(true);setError('');setRows([]);setDays([]);
- fetchHealthMgmtLoad(from,to,authUserId,controller.signal).then(data=>{if(!controller.signal.aborted){setRows(data.rows);setDays(data.days);}}).catch(e=>{if(!controller.signal.aborted)setError(e.message||'健管負載讀取失敗');}).finally(()=>{if(!controller.signal.aborted)setLoading(false);});return()=>controller.abort();},[from,to,authUserId,refresh]);
+ useEffect(()=>{
+  if(!from||!to)return;const controller=new AbortController();let pending:Promise<void>|null=null,pendingEpoch=-1;
+  const load=()=>{
+   const epoch=db.getPageReadEpoch();if(pending&&pendingEpoch===epoch)return pending;pendingEpoch=epoch;
+   setLoading(true);setError('');setRows([]);setDays([]);
+   pending=fetchHealthMgmtLoad(from,to,authUserId,controller.signal).then(data=>{if(!controller.signal.aborted&&epoch===db.getPageReadEpoch()){setRows(data.rows);setDays(data.days);}})
+    .catch(error=>{if(!controller.signal.aborted&&epoch===db.getPageReadEpoch()){setError(error.message||'健管負載讀取失敗');throw error;}})
+    .finally(()=>{if(pendingEpoch===epoch)pending=null;if(!controller.signal.aborted&&epoch===db.getPageReadEpoch())setLoading(false);});return pending;
+  };
+  void load().catch(()=>{});const unregister=db.registerPageRefresher(load);
+  return()=>{controller.abort();unregister();};
+ },[from,to,authUserId,refresh]);
+
  const campuses:HealthMgmtCampus[]=location==='全部'?['北投','大直']:location==='北投'||location==='大直'?[location]:[];
  const value=(date:string,campus:HealthMgmtCampus)=>{
   const snapshot=rows.find(r=>r.exam_date===date&&r.location===campus&&r.algorithm===HM_LOAD_ALGORITHM);

@@ -111,7 +111,7 @@ const GenePage: React.FC<GenePageProps> = ({ currentUser }) => {
   const [currentDate, setCurrentDate] = useState(new Date());
 
   useEffect(() => {
-    db.loadDataForMonth(currentDate.getFullYear(), currentDate.getMonth() + 1);
+    db.loadDataForMonth(currentDate.getFullYear(), currentDate.getMonth() + 1).catch(()=>{});
   }, [currentDate]);
 
   const [appointments, setAppointments] = useState<GeneAppointment[]>(() => db.getGeneAppointments());
@@ -157,7 +157,6 @@ const GenePage: React.FC<GenePageProps> = ({ currentUser }) => {
       }
       setHolidays([...db.getHolidays()]);
     });
-    db.initializeAuthData(true); if (db.currentUser) db.initializeDataForUser(db.currentUser, true);
     return () => unsubscribe();
   }, []);
 
@@ -206,6 +205,7 @@ const GenePage: React.FC<GenePageProps> = ({ currentUser }) => {
   const { slots: timeSlots } = useMemo(() => generateWeeklyAxis(weekDays, settings), [weekDays, settings]);
   const weekStartStr = toLocalISOString(weekDays[0]);
   const weekEndStr = toLocalISOString(weekDays[6]);
+  useEffect(()=>{void db.loadPageDateRange(weekStartStr,weekEndStr).catch(()=>{});},[weekStartStr,weekEndStr]);
   const weekAppointments = appointments.filter((b) => b.date >= weekStartStr && b.date <= weekEndStr);
 
   const getConflicts = (date: string, start: string, end: string) => {
@@ -410,7 +410,7 @@ const GenePage: React.FC<GenePageProps> = ({ currentUser }) => {
     } catch (err: any) {
       if (err.message === "OVERLAP_DETECTED") {
         showToast("該時段剛剛被其他人預約了，請選擇其他時段", "error");
-        db.loadDataForMonth(currentDate.getFullYear(), currentDate.getMonth() + 1);
+        db.loadDataForMonth(currentDate.getFullYear(), currentDate.getMonth() + 1).catch(()=>{});
         return;
       }
       showToast(err.message || "預約失敗", "error");

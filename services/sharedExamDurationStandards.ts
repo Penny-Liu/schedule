@@ -1,3 +1,6 @@
+import {ScopedRealtime} from "./scopedRealtime";
+import {db} from "./store";
+import {dataUserKey} from "./pageDataPlan";
 import {supabase} from './supabaseClient';
 import {isDeveloperSandboxActive} from './developerSandbox';
 import {UserRole,type User} from '../types';
@@ -24,8 +27,10 @@ export async function saveSharedDurationStandards(values:DurationStandardOverrid
 }
 export function subscribeDurationStandards(reload:()=>void) {
  if(isDeveloperSandboxActive())return ()=>{};
- let timer:ReturnType<typeof setTimeout>|undefined;
- const changed=()=>{if(timer)clearTimeout(timer);timer=setTimeout(reload,150);};
- const channel=supabase.channel('exam-duration-standard-settings').on('postgres_changes',{event:'*',schema:'public',table:'exam_duration_standards'},changed).subscribe();
- return ()=>{if(timer)clearTimeout(timer);void supabase.removeChannel(channel);};
+ let timer:ReturnType<typeof setTimeout>|undefined,active=true;
+ const changed=()=>{if(timer)clearTimeout(timer);timer=setTimeout(()=>{if(active&&db.isPageActive())reload();},150);};
+ const stream=new ScopedRealtime(supabase,()=>changed(),()=>{void db.requestPageRecovery('realtime');},()=>{});
+ const sync=()=>{void stream.setScope(dataUserKey(db.currentUser),active&&db.isPageActive()&&db.currentUser?['exam_duration_standards']:[]).catch(()=>{});};
+ sync();const unsubscribe=db.subscribePageActivity(sync);
+ return ()=>{active=false;if(timer)clearTimeout(timer);unsubscribe();void stream.stop();};
 }
