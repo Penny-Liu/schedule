@@ -1,0 +1,1 @@
+import{P as n}from"./index-sO1IfbEV.js";function R(s){var r;return!((r=s.permissions)!=null&&r.includes(n.HIDE_ULTRASOUND_ORDERS))}function o(s,r){const t=s.filter(i=>i!==n.HIDE_ULTRASOUND_ORDERS);return r?t:[...t,n.HIDE_ULTRASOUND_ORDERS]}export{R as c,o as s};
