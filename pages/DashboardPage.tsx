@@ -1,3 +1,4 @@
+import { canViewUltrasoundOrders } from "../services/ultrasoundOrderVisibility";
 import DailyBackendSync from "../components/dashboard/DailyBackendSync";
 import { CONCURRENT_STATIONS, concurrentRole, isConcurrentRole, isExamStation, coversStation, normalizeConcurrentRoles, uniqueDailyShifts } from "../services/radiographerConcurrentStations";
 import { MrUtilizationChart } from "../components/dashboard/MrUtilizationChart";
@@ -384,6 +385,7 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
   const isSupervisorOrHigher =
     currentUser.role === UserRole.SUPERVISOR ||
     currentUser.role === UserRole.SYSTEM_ADMIN;
+  const canSeeUltrasound = canViewUltrasoundOrders(currentUser);
   const canEditRadiographerWorkTime =
     isSupervisorOrHigher || currentUser.role === UserRole.SCHEDULER;
 
@@ -4770,8 +4772,8 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
                                 color: "bg-red-500",
                                 title: "北投客戶數",
                               };
-                            // Role check for stats visibility
-                            if (!isSupervisorOrHigher) {
+                            // Ultrasound follows the per-person display setting; other counts retain their role rules.
+                            if (!isSupervisorOrHigher && st !== "US1" && st !== "大直") {
                               _statBadge = null;
                             } else if (
                               st.includes("MR") &&
@@ -4794,7 +4796,7 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
                                 title: "CTA 檢查數",
                               };
                             else if (
-                              isSupervisorOrHigher &&
+                              canSeeUltrasound &&
                               st === "US1" &&
                               ((_dailyStats?.beitou_ultrasound ?? 0) > 0 ||
                                 (_dailyStats?.beitou_ultrasound_heart ?? 0) > 0)
@@ -4812,6 +4814,7 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
                               };
                             } else if (
                               st === "大直" &&
+                              (isSupervisorOrHigher || canSeeUltrasound) &&
                               (_dailyStats?.dazhi_clients ?? 0) > 0
                             ) {
                               const _us = _dailyStats!.dazhi_ultrasound || 0;
@@ -4827,13 +4830,13 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
                                     <span className="text-[11px] font-black">
                                       {_dailyStats!.dazhi_clients}
                                     </span>
-                                    <span className="text-[9px] opacity-90">
+                                    {canSeeUltrasound && <span className="text-[9px] opacity-90">
                                       {_adjustedUs}/{_heart}
-                                    </span>
+                                    </span>}
                                   </div>
                                 ),
                                 color: "bg-violet-500",
-                                title: `大直：${_dailyStats!.dazhi_clients} 客戶 / ${_adjustedUs} 超音波 / ${_heart} 心臟`,
+                                title: canSeeUltrasound ? `大直：${_dailyStats!.dazhi_clients} 客戶 / ${_adjustedUs} 超音波 / ${_heart} 心臟` : `大直：${_dailyStats!.dazhi_clients} 客戶`,
                                 isCustomLayout: true,
                               };
                             }
@@ -6145,7 +6148,7 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
                               if (dStats) {
                                 if (
                                   row.label === "US1" &&
-                                  isSupervisorOrHigher &&
+                                  canSeeUltrasound &&
                                   ((dStats.beitou_ultrasound ?? 0) > 0 ||
                                     (dStats.beitou_ultrasound_heart ?? 0) > 0)
                                 ) {
@@ -6217,9 +6220,9 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
                                         <span className="text-xs font-black">
                                           {dStats.dazhi_clients}
                                         </span>
-                                        <span className="text-[10px] opacity-90">
+                                        {canSeeUltrasound && <span className="text-[10px] opacity-90">
                                           {_adjustedUs}/{_heart}
-                                        </span>
+                                        </span>}
                                       </div>
                                     ),
                                     bg: "bg-violet-500",
@@ -6931,7 +6934,7 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
                           </tr>
                         );
                       })}
-                      {/* --- Daily Stats Rows (Admin/Supervisor Only) --- */}
+                      {/* --- Daily Stats Rows (Ultrasound visibility is individually configurable) --- */}
                       <DailyStatsRows
                         currentUser={currentUser}
                         dateRange={dateRange}
