@@ -1,3 +1,4 @@
+import {createScheduleLookup,firstById} from '../services/scheduleLookup';
 import HealthMgmtProjectRows from "../components/physician/HealthMgmtProjectRows";
 import { getPersonalStatisticsRanges } from "../services/statisticsCoverage";
 import React, { useState, useMemo, useEffect, useRef } from "react";
@@ -534,6 +535,8 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
     return db.subscribe(refreshDoctors);
   }, []);
   const [shifts, setShifts] = useState(db.getDoctorShifts());
+  const shiftLookup=useMemo(()=>createScheduleLookup(shifts,shift=>shift.doctorId),[shifts]);
+  const doctorById=useMemo(()=>firstById(doctors),[doctors]);
   const periodRangesKey = JSON.stringify(getPersonalStatisticsRanges({
     startDate: `${currentYearMonth}-01`,
     endDate: `${currentYearMonth}-${new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, 0).getDate()}`,
@@ -829,6 +832,11 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
     return baseShifts.filter((s) => activeDoctorIds.has(s.doctorId));
   }, [shifts, isSimulationMode, doctors]);
 
+  const activeShiftLookup=useMemo(()=>createScheduleLookup(activeShifts,shift=>shift.doctorId),[activeShifts]);
+  const simulatedShiftLookup=useMemo(()=>createScheduleLookup(simulatedShifts||[],shift=>shift.doctorId),[simulatedShifts]);
+  const combinedShiftLookup=useMemo(()=>createScheduleLookup([...activeShifts,...(simulatedShifts||[])],shift=>shift.doctorId),[activeShifts,simulatedShifts]);
+  const simulatedShiftIds=useMemo(()=>new Set((simulatedShifts||[]).map(shift=>shift.id)),[simulatedShifts]);
+
   const filteredDoctorsForDisplay = useMemo(() => {
     return doctors.filter((doc) => !hiddenDoctorIds.includes(doc.id));
   }, [doctors, hiddenDoctorIds]);
@@ -986,7 +994,7 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
     const contextShifts = isSimulationMode
       ? simulatedShifts || []
       : activeShifts;
-    const doc = doctors.find((d) => d.id === doctorId);
+    const doc = doctorById.get(doctorId);
     const existingShift = contextShifts.find(
       (s) => s.doctorId === doctorId && s.date === assignModal.date,
     );
@@ -1155,7 +1163,7 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
     }
 
     if (shift) {
-      const doc = doctors.find((d) => d.id === doctorId);
+      const doc = doctorById.get(doctorId);
       const dayOfWeek = new Date(date).getDay();
       const ws = doc?.weekdaySettings?.find((w) => w.dayOfWeek === dayOfWeek);
 
@@ -1167,7 +1175,7 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
         task: shift.task || ws?.task || "",
       });
     } else {
-      const doc = doctors.find((d) => d.id === doctorId);
+      const doc = doctorById.get(doctorId);
       const dayOfWeek = new Date(date).getDay();
       const ws = doc?.weekdaySettings?.find((w) => w.dayOfWeek === dayOfWeek);
 
@@ -1987,7 +1995,7 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
                   if (stName === "晚班") return s.task?.includes("晚班");
                   if (s.scheduled_station === stName) return true;
                   if (stName === "婦科" && s.scheduled_station === "解說") {
-                    const doc = doctors.find((d) => d.id === s.doctorId);
+                    const doc = doctorById.get(s.doctorId);
                     return doc?.capabilities?.includes("婦科");
                   }
                   return false;
@@ -2032,7 +2040,7 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
 
               const docInfos = assignedShifts
                 .map((s) => {
-                  const doc = doctors.find((d) => d.id === s.doctorId);
+                  const doc = doctorById.get(s.doctorId);
                   return doc?.name || "?";
                 })
                 .join("\n");
@@ -2073,7 +2081,7 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
                 content: docInfos, // Dummy content for autoTable
                 styles: cellStyles,
                 rawStationShifts: assignedShifts.map((s) => {
-                  const doc = doctors.find((d) => d.id === s.doctorId);
+                  const doc = doctorById.get(s.doctorId);
                   // 遠班加上地點縮寫，但移至下一行 (加入 locationAbbr)
                   const isRemote = stName.includes("遠");
                   const locAbbrStr = isRemote && s.location ? s.location : "";
@@ -2969,7 +2977,7 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
             if (stationShifts.length > 0) {
               const richText: any[] = [];
               stationShifts.forEach((shift, idx) => {
-                const doc = doctors.find((d) => d.id === shift.doctorId);
+                const doc = doctorById.get(shift.doctorId);
                 const name = doc?.name || doc?.alias || "?";
                 const time = formatTimeForExcel(
                   shift.workTime || (shift as any).work_time || "",
@@ -3062,10 +3070,8 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
 
           // Find shift
           const shift =
-            (simulatedShifts || []).find(
-              (s) => s.doctorId === doc.id && s.date === dateStr,
-            ) ||
-            shifts.find((s) => s.doctorId === doc.id && s.date === dateStr);
+            simulatedShiftLookup.first(doc.id,dateStr) ||
+            shiftLookup.first(doc.id,dateStr);
 
           if (
             shift &&
@@ -3080,9 +3086,7 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
             if (stationVal === "耳鼻喉科") stationVal = "ENT";
             // Gyn check
             if (shift.scheduled_station === "解說") {
-              const dayShifts = shifts.filter(
-                (s) => s.doctorId === doc.id && s.date === dateStr,
-              );
+              const dayShifts = shiftLookup.forPersonDate(doc.id,dateStr);
               if (dayShifts.some((s) => s.scheduled_station === "婦科"))
                 stationVal = "解+婦";
             }
@@ -3209,10 +3213,10 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
   };
 
   const getShiftDisplay = (doctorId: string, date: string) =>
-    shifts.find((s) => s.doctorId === doctorId && s.date === date);
+    shiftLookup.first(doctorId,date);
 
   const getDailyStats = (date: string) => {
-    const dayShifts = shifts.filter((s) => s.date === date);
+    const dayShifts = shiftLookup.forDate(date);
     const stats: Record<string, number> = {};
     dayShifts.forEach((s) => {
       // Use scheduled_station for stats
@@ -3932,9 +3936,7 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
                               "SystemOff",
                               "X",
                             ];
-                            const allShifts = isSimulationMode
-                              ? [...activeShifts, ...(simulatedShifts || [])]
-                              : shifts;
+                            const allShifts = (isSimulationMode?combinedShiftLookup:shiftLookup).forPerson(doc.id);
 
                             let activeCycle: {
                               startDate: string;
@@ -3989,14 +3991,10 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
                     </td>
                     {dateRange.map((date) => {
                       // CHECK SIMULATION FIRST
-                      const simulatedShift = simulatedShifts?.find(
-                        (s) => s.doctorId === doc.id && s.date === date,
-                      );
+                      const simulatedShift = simulatedShiftLookup.first(doc.id,date);
                       const shift =
                         simulatedShift ||
-                        activeShifts.find(
-                          (s) => s.doctorId === doc.id && s.date === date,
-                        );
+                        activeShiftLookup.first(doc.id,date);
                       const isSimulated = !!simulatedShift;
 
                       const d = new Date(date);
@@ -4018,9 +4016,7 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
                       // We need to check if '解+婦' applies here too?
                       // The previous logic for grid display was simpler, let's inject it.
                       if (shift?.scheduled_station === "解說") {
-                        const allShiftsForDate = shifts.filter(
-                          (s) => s.doctorId === doc.id && s.date === date,
-                        );
+                        const allShiftsForDate = shiftLookup.forPersonDate(doc.id,date);
                         if (
                           allShiftsForDate.some(
                             (s) => s.scheduled_station === "婦科",
@@ -4941,10 +4937,7 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
                                   {/* Date Cells */}
                                   {dateRange.map((date) => {
                                     // NEW: Get ALL shifts for this station+location+date (support multiple doctors)
-                                    const allRelevantShifts = [
-                                      ...activeShifts,
-                                      ...(simulatedShifts || []),
-                                    ];
+                                    const allRelevantShifts = combinedShiftLookup.forDate(date);
 
                                     const currentShifts =
                                       allRelevantShifts.filter((s) => {
@@ -4968,9 +4961,7 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
                                           stationName === "婦科" &&
                                           s.scheduled_station === "解說"
                                         ) {
-                                          const doc = doctors.find(
-                                            (d) => d.id === s.doctorId,
-                                          );
+                                          const doc = doctorById.get(s.doctorId);
                                           return doc?.capabilities?.includes(
                                             "婦科",
                                           );
@@ -5139,14 +5130,9 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
                                           >
                                             {displayShifts.map(
                                               (shift, index) => {
-                                                const doc = doctors.find(
-                                                  (d) =>
-                                                    d.id === shift.doctorId,
-                                                );
+                                                const doc = doctorById.get(shift.doctorId);
                                                 const isSimulated =
-                                                  simulatedShifts?.some(
-                                                    (ss) => ss.id === shift.id,
-                                                  );
+                                                  simulatedShiftIds.has(shift.id);
                                                 return (
                                                   <div
                                                     key={shift.id}
@@ -5677,10 +5663,7 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
                             // User Request: Daily View restore original (do not show Late Shift card)
                             if (st === "晚班") return null;
 
-                            const allRelevantShifts = [
-                              ...activeShifts,
-                              ...(simulatedShifts || []),
-                            ];
+                            const allRelevantShifts = combinedShiftLookup.forDate(toLocalISOString(currentDate));
                             const shiftsOnStation = allRelevantShifts.filter(
                               (s) => {
                                 if (
@@ -5696,9 +5679,7 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
 
                                 // Logic: Show 'Explanation' doctors in 'Gyn' station if FamilyMed + Gyn Capable
                                 if (st === "婦科" && assignedSt === "解說") {
-                                  const doc = doctors.find(
-                                    (d) => d.id === s.doctorId,
-                                  );
+                                  const doc = doctorById.get(s.doctorId);
                                   // Mod: Allow ANY doctor with Gyn capability
                                   return doc?.capabilities?.includes("婦科");
                                 }
@@ -5978,9 +5959,7 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
                                 <div className="flex-1 flex flex-col p-2 bg-slate-50/40 gap-1.5">
                                   {displayShifts.length > 0 ? (
                                     displayShifts.map((s) => {
-                                      const doc = doctors.find(
-                                        (d) => d.id === s.doctorId,
-                                      );
+                                      const doc = doctorById.get(s.doctorId);
                                       const isSimulated = simulatedShifts?.some(
                                         (ss) => ss.id === s.id,
                                       );
@@ -6337,9 +6316,7 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
                                     displayStationName === "婦科" &&
                                     sStation === "解說"
                                   ) {
-                                    const doc = doctors.find(
-                                      (d) => d.id === s.doctorId,
-                                    );
+                                    const doc = doctorById.get(s.doctorId);
                                     return doc?.capabilities?.includes("婦科");
                                   }
 
@@ -6625,7 +6602,7 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
             <div className="px-5 py-4 border-b border-gray-100 flex justify-between items-center bg-teal-50/50">
               <div>
                 <h3 className="font-bold text-gray-800 text-lg">
-                  {doctors.find((d) => d.id === selectedCell.doctorId)?.name}
+                  {doctorById.get(selectedCell.doctorId)?.name}
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
                   {selectedCell.date} •{" "}
@@ -6963,7 +6940,7 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
                           {assignedShifts.map((shift) => (
                             <div key={shift.id} className="flex items-center justify-between gap-2 rounded-lg border border-teal-100 bg-teal-50 p-2">
                               <span className="text-sm font-bold text-gray-800">
-                                {doctors.find((doctor) => doctor.id === shift.doctorId)?.name || "醫師"}
+                                {doctorById.get(shift.doctorId)?.name || "醫師"}
                               </span>
                               <button
                                 onClick={() => handleClearLateShift(shift.doctorId)}
@@ -7099,9 +7076,7 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
                           </div>
                           <div className="flex flex-col gap-1.5 px-1">
                             {assigned.map((s) => {
-                              const doc = doctors.find(
-                                (d) => d.id === s.doctorId,
-                              );
+                              const doc = doctorById.get(s.doctorId);
                               if (!doc) return null;
                               return (
                                 <div
