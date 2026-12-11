@@ -117,7 +117,7 @@ export default function ExamDurationAnalysis({ currentUser }: { currentUser: Use
       <p className="text-xs text-slate-500">{from}～{to}{personal&&cycle?'；依個人週期篩選，未設定者使用共同週期。':'；依健檢日期歸屬。'}數量為此頁已完成且已同步的參考數；計時樣本按「次」計算，與醫令數不同。</p>
     </div>
     {!rangeValid&&<p role="alert" className="p-4 bg-red-50 text-red-700 rounded-lg">請選擇有效起訖日，範圍最多 367 天。</p>}
-    <StatisticsDataStatus loading={loading} error={error} notice={syncNotice} days={expected.map(date=>({date,ready:synced.has(date),zero:days.find(d=>d.exam_date===date)?.source_count===0,syncedAt:days.find(d=>d.exam_date===date)?.synced_at,attempt:syncStatus.find(s=>s.exam_date===date)}))}/>
+    <StatisticsDataStatus onRetry={()=>setRefresh(n=>n+1)} loading={loading} error={error} notice={syncNotice} days={expected.map(date=>({date,ready:synced.has(date),zero:days.find(d=>d.exam_date===date)?.source_count===0,syncedAt:days.find(d=>d.exam_date===date)?.synced_at,attempt:syncStatus.find(s=>s.exam_date===date)}))}/>
     {error&&<div role="alert" className="p-4 bg-red-50 text-red-700 rounded-lg">{error}<button type="button" className="ml-2 underline" onClick={()=>setRefresh(n=>n+1)}>重試</button></div>}
     {loading&&<p role="status" className="p-4 text-slate-500">正在讀取檢查耗時…</p>}
     {!loading&&!error&&rangeValid&&<>

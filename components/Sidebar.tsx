@@ -1,3 +1,4 @@
+import {canOpenSchedulePage} from "../services/navigationAccess";
 import React from "react";
 import {
   Users,
@@ -34,7 +35,6 @@ const Sidebar: React.FC<SidebarProps> = ({
   onLogout,
   hasPendingLeaves,
 }) => {
-  const publicViewerAllowedPages = new Set(["physician_schedule", "meeting_room"]);
   // Define permissions based on requirements:
   // Supervisor & System Admin: Full Access (Dashboard, Stats, Leave, Staff, Settings(Admin only/Shared))
   const categories = [
@@ -244,37 +244,7 @@ const Sidebar: React.FC<SidebarProps> = ({
 
       <div className="flex items-center gap-2 md:gap-4 flex-1 overflow-x-auto no-scrollbar mx-2 py-1">
         {categories.map((cat, idx) => {
-          const visibleItems = cat.items.filter((item) => {
-            if (
-              currentUser.role === UserRole.VIEWER &&
-              !publicViewerAllowedPages.has(item.id)
-            ) {
-              return false;
-            }
-            if (
-              "isRadiographerOnly" in item &&
-              item.isRadiographerOnly &&
-              !currentUser.isRadiographer &&
-              currentUser.role !== UserRole.SYSTEM_ADMIN
-            )
-              return false;
-            if (
-              "hideForRoles" in item &&
-              item.hideForRoles &&
-              (item.hideForRoles as UserRole[]).includes(currentUser.role)
-            ) {
-              if (item.id === "settings" && currentUser.permissions?.includes(PERMISSIONS.EDIT_PASSWORD)) {
-                // allow bypass for edit password
-              } else {
-                return false;
-              }
-            }
-            if (!item.permission) return true;
-            if (Array.isArray(item.permission)) {
-              return item.permission.some(p => currentUser.permissions?.includes(p));
-            }
-            return currentUser.permissions?.includes(item.permission as string);
-          });
+          const visibleItems = cat.items.filter(item=>canOpenSchedulePage(currentUser,item.id));
 
           if (visibleItems.length === 0) return null;
 

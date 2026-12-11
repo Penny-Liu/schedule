@@ -1,3 +1,5 @@
+import DutyTransferReview from "../components/leave/DutyTransferReview";
+import DutyExchangeReview from "../components/leave/DutyExchangeReview";
 import { useTodayDate } from "../hooks/useTodayDate";
 import PreLeavePriorityEditor from "../components/leave/PreLeavePriorityEditor";
 import { isRadiographerPreLeave } from "../services/preLeavePriority";
@@ -269,6 +271,9 @@ const LeavePage: React.FC<LeavePageProps> = ({ currentUser }) => {
   const [leaves, setLeaves] = useState<LeaveRequest[]>(db.getLeaves());
   const [isModalOpen, setIsModalOpen] = useState(false);
   const users = db.getUsers();
+
+  const [reviewRevision,setReviewRevision]=useState(0);
+  useEffect(()=>db.subscribe(()=>{setLeaves(db.getLeaves());setReviewRevision(n=>n+1);}),[]);
 
   // Form State
   const [formData, setFormData] = useState({
@@ -616,6 +621,7 @@ const LeavePage: React.FC<LeavePageProps> = ({ currentUser }) => {
     formData.targetUserId,
     currentUser.id,
     currentUser.capabilities,
+    reviewRevision,
   ]);
 
   useEffect(() => {
@@ -1234,6 +1240,8 @@ const LeavePage: React.FC<LeavePageProps> = ({ currentUser }) => {
                 </div>
               </div>
 
+              {leave.type===LeaveType.DUTY_EXCHANGE && leave.status===LeaveStatus.PENDING && requestor && <DutyExchangeReview requestor={requestor} target={targetUser} users={users} shifts={db.getShifts("", "")} start={leave.startDate} end={leave.returnDate||''} role={leave.roleToSwap||''} targetRole={leave.targetRoleToSwap||''}/>}
+              {leave.type===LeaveType.DUTY_SWAP&&leave.status===LeaveStatus.PENDING&&requestor&&<DutyTransferReview requestor={requestor} target={targetUser} users={users} shifts={db.getShifts('','')} date={leave.startDate} role={leave.roleToSwap||''}/>}
               {/* Conflict Alert Section (New) */}
               {(() => {
                 if (
@@ -1811,6 +1819,9 @@ const LeavePage: React.FC<LeavePageProps> = ({ currentUser }) => {
                   </div>
                 )}
 
+              {formData.type === LeaveType.DUTY_EXCHANGE && <DutyExchangeReview requestor={currentUser} target={users.find(u=>u.id===formData.targetUserId)} users={users} shifts={db.getShifts("", "")} start={formData.startDate} end={formData.returnDate} role={formData.roleToSwap} targetRole={formData.targetRoleToSwap} showReasons/>}
+
+              {formData.type===LeaveType.DUTY_SWAP&&<DutyTransferReview requestor={currentUser} target={users.find(u=>u.id===formData.targetUserId)} users={users} shifts={db.getShifts('','')} date={formData.startDate} role={formData.roleToSwap} showReasons/>}
               {/* Validation Message Display */}
               {validationMsg && (
                 <div className="flex items-start gap-2 bg-red-50 text-red-600 p-3 rounded-lg text-xs font-medium border border-red-100 animate-pulse">

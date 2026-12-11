@@ -1,3 +1,4 @@
+import ScheduleReadStatus from "../components/shared/ScheduleReadStatus";
 import {usePageRecovery} from "../hooks/usePageRecovery";
 import { hmSpecialTaskLabel, compareHmProjectLast } from "../services/healthMgmtProject";
 import HealthMgmtCycleSettings from "../components/healthMgmt/HealthMgmtCycleSettings";
@@ -131,6 +132,8 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
   const [personalCycles,setPersonalCycles]=useState<HMPersonalCycle[]>([]);
   const [personalLoadedKey,setPersonalLoadedKey]=useState("");
   const personalRequest=useRef(0);
+  const [personalCheckedAt,setPersonalCheckedAt]=useState('');
+  const [personalReadRanges,setPersonalReadRanges]=useState<{startDate:string;endDate:string}[]>([]);
   const [personalError,setPersonalError]=useState("");
   const autoCycleCampus=useRef("");
   const [todayDate, setTodayDate] = useState(new Date());
@@ -435,18 +438,18 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
 
   useEffect(()=>{if(section==="schedule"&&dateRange.length)void db.loadPageDateRange(dateRange[0],dateRange[dateRange.length-1]).catch(()=>{});},[section,dateRange[0],dateRange[dateRange.length-1]]);
 
-  const personalDataKey=JSON.stringify([section,currentUser.id,currentUser.authUserId,currentUser.role,currentUser.permissions,currentUser.healthMgmtLocation,currentUserLocation,currentCycle?.id,dateRange[0],dateRange.at(-1)]);
+  const personalDataKey=JSON.stringify([db.getPageReadEpoch(),section,currentUser.id,currentUser.authUserId,currentUser.role,currentUser.permissions,currentUser.healthMgmtLocation,currentUserLocation,currentCycle?.id,dateRange[0],dateRange.at(-1)]);
   const personalReady=personalLoadedKey===personalDataKey;
   const reloadPersonalCycles=async(signal?:AbortSignal,force=true)=>{
     if(section!=="statistics"||(currentUserLocation!=="北投"&&currentUserLocation!=="大直"))return;
     const request=++personalRequest.current;
-    setPersonalLoadedKey("");setPersonalError("");
+    setPersonalLoadedKey("");setPersonalError("");setPersonalReadRanges([]);
     try{
       const records=currentCycle?await fetchHMPersonalCycles(currentUser,currentUserLocation,currentCycle.id,signal):[];
       const ranges=[{startDate:dateRange[0],endDate:dateRange.at(-1)!},...records.map(r=>({startDate:r.start_date,endDate:r.end_date}))];
       if(signal?.aborted||request!==personalRequest.current)return;
       await db.loadStatisticsRanges("healthMgmt",ranges,force);
-      if(!signal?.aborted&&request===personalRequest.current){setPersonalCycles(records);setPersonalLoadedKey(personalDataKey);}
+      if(!signal?.aborted&&request===personalRequest.current){setPersonalCycles(records);setPersonalLoadedKey(personalDataKey);setPersonalCheckedAt(new Date().toISOString());setPersonalReadRanges(ranges);}
     }catch(e){if(!signal?.aborted&&request===personalRequest.current){setPersonalError((e as Error).message);throw e;}}
   };
   usePageRecovery(()=>section==='statistics'?reloadPersonalCycles(undefined,false):Promise.resolve());
@@ -1974,7 +1977,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
 
       <div className="flex-1 flex flex-col overflow-hidden w-full pb-2 md:pb-4 custom-scrollbar">
         {section==="statistics"&&(currentUserLocation!=="北投"&&currentUserLocation!=="大直")?<div className="p-6 bg-white rounded-xl">請先選擇北投或大直院區，再查看統計與個人週期。</div>:activeTab==="cycles"?<>
-          {personalError&&<p role="alert" className="p-3 bg-red-50 text-red-700">{personalError}</p>}
+          <ScheduleReadStatus ranges={personalReadRanges.length?personalReadRanges:[{startDate:dateRange[0],endDate:dateRange.at(-1)!}]} ready={personalReady} checkedAt={personalCheckedAt} error={personalError} onRetry={()=>void reloadPersonalCycles().catch(()=>{})}/>
           {currentCycle&&!personalReady&&!personalError&&<p className="p-3">個人週期與排班資料讀取中…</p>}
           <HealthMgmtCycleSettings user={currentUser} campus={currentUserLocation} cycles={hmCycles} cycleId={selectedCycleId} onCycleChange={setSelectedCycleId} staff={healthMgmtStaff} records={personalCycles} ready={personalReady} refresh={()=>reloadPersonalCycles()}/>
         </>:activeTab === "anesthesia" ? (

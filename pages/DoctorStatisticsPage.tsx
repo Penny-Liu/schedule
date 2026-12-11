@@ -1,3 +1,4 @@
+import ScheduleReadStatus from "../components/shared/ScheduleReadStatus";
 import { getPersonalStatisticsRanges } from "../services/statisticsCoverage";
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { db } from '../services/store';
@@ -53,19 +54,28 @@ const DoctorStatisticsPage: React.FC<DoctorStatisticsPageProps> = ({ currentUser
   const rangesKey = JSON.stringify(getPersonalStatisticsRanges(getDefaultDatesForMonth(selectedMonth), selectedMonth, doctors));
   const [loadedRangesKey, setLoadedRangesKey] = useState("");
   const [loadError, setLoadError] = useState("");
+  const [checkedAt,setCheckedAt]=useState('');
   const [loadAttempt, setLoadAttempt] = useState(0);
-  const statisticsReady = loadedRangesKey === rangesKey;
+  const readEpoch=db.getPageReadEpoch(),pageActive=db.isPageActive();
+  const readyKey=`${readEpoch}:${rangesKey}`;
+  const statisticsReady = pageActive&&loadedRangesKey===readyKey;
   useEffect(() => {
-    let cancelled = false;
-    setLoadedRangesKey("");
-    setLoadError("");
-    db.loadStatisticsRanges("doctor", JSON.parse(rangesKey), loadAttempt > 0).then(() => {
-      if (!cancelled) setLoadedRangesKey(rangesKey);
-    }).catch(err => {
-      if (!cancelled) setLoadError(err.message || "班表資料載入失敗，請重試。");
-    });
-    return () => { cancelled = true; };
-  }, [rangesKey, loadAttempt]);
+    if(!pageActive)return;
+    let cancelled=false;
+    const load=async(force=false)=>{
+      setLoadedRangesKey('');setLoadError('');
+      try{
+        await db.loadStatisticsRanges('doctor',JSON.parse(rangesKey),force);
+        if(!cancelled&&readEpoch===db.getPageReadEpoch()){setLoadedRangesKey(readyKey);setCheckedAt(new Date().toISOString());}
+      }catch(error){
+        if(!cancelled&&readEpoch===db.getPageReadEpoch())setLoadError(error instanceof Error?error.message:'班表資料載入失敗，請重試。');
+        throw error;
+      }
+    };
+    void load(loadAttempt>0).catch(()=>{});
+    const unregister=db.registerPageRefresher(()=>load(true));
+    return()=>{cancelled=true;unregister();};
+  },[rangesKey,loadAttempt,readEpoch,pageActive]);
 
   const handlePrevMonth = () => {
     const [year, month] = selectedMonth.split('-').map(Number);
@@ -399,18 +409,7 @@ const DoctorStatisticsPage: React.FC<DoctorStatisticsPageProps> = ({ currentUser
             </button>
           </div>
 
-          {!statisticsReady && (
-            <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
-              {loadError || "正在補齊個人週期班表，完成後顯示上班天數。"}
-              {loadError && <button className="ml-3 underline" onClick={() => setLoadAttempt(n => n + 1)}>重新載入</button>}
-            </div>
-          )}
-          {!statisticsReady && (
-            <div className={loadError ? "p-4 bg-red-50 text-red-700 rounded-xl" : "p-4 bg-blue-50 text-blue-700 rounded-xl"}>
-              {loadError || "正在補齊個人週期班表，完成後顯示上班天數。"}
-              {loadError && <button className="ml-3 underline" onClick={() => setLoadAttempt(value => value + 1)}>重試</button>}
-            </div>
-          )}
+          <ScheduleReadStatus ranges={JSON.parse(rangesKey)} ready={statisticsReady} checkedAt={checkedAt} error={loadError} onRetry={()=>setLoadAttempt(n=>n+1)}/>
 
           {error && (
             <div className="bg-red-50 text-red-600 p-4 rounded-xl flex items-start gap-3 border border-red-100">

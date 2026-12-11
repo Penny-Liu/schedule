@@ -1,3 +1,4 @@
+import ScheduleReadStatus from "../components/shared/ScheduleReadStatus";
 import {createScheduleLookup} from '../services/scheduleLookup';
 import StatisticsFeaturePanel from '../components/statistics/StatisticsFeaturePanel';
 import { dispatchBackendSync } from "../services/backendSync";
@@ -132,6 +133,7 @@ const StatisticsPage: React.FC<StatisticsPageProps> = ({ currentUser }) => {
   const pendingCycleEdits = useRef(new Set<string>());
   const [loadedStatisticsMonths, setLoadedStatisticsMonths] = useState("");
   const [statisticsLoadError, setStatisticsLoadError] = useState("");
+  const [statisticsCheckedAt,setStatisticsCheckedAt]=useState('');
   const [statisticsLoadAttempt, setStatisticsLoadAttempt] = useState(0);
   const selectStatisticsTab=(tab:typeof activeTab)=>{
     if(tab===activeTab)return;
@@ -273,7 +275,7 @@ const StatisticsPage: React.FC<StatisticsPageProps> = ({ currentUser }) => {
       setLoadedStatisticsMonths('');setStatisticsLoadError('');
       try{
         await db.loadStatisticsRanges('radiographer',JSON.parse(statisticsMonthsKey),force);
-        if(!cancelled&&statisticsEpoch===db.getPageReadEpoch())setLoadedStatisticsMonths(statisticsReadyKey);
+        if(!cancelled&&statisticsEpoch===db.getPageReadEpoch()){setLoadedStatisticsMonths(statisticsReadyKey);setStatisticsCheckedAt(new Date().toISOString());}
       }catch(error){
         if(!cancelled&&statisticsEpoch===db.getPageReadEpoch())setStatisticsLoadError(error.message||'班表資料載入失敗，請重試。');
         throw error;
@@ -986,16 +988,7 @@ const StatisticsPage: React.FC<StatisticsPageProps> = ({ currentUser }) => {
 
       {/* Body */}
       <div className="flex-1 overflow-auto p-6 relative">
-        {(activeTab === "stats" || activeTab === "cycles") && !statisticsReady && (
-          <div role="status" className="mb-4 rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-600">
-            {statisticsLoadError || "正在載入完整週期班表，完成後顯示統計…"}
-            {statisticsLoadError && (
-              <button className="ml-3 font-bold text-indigo-600" onClick={() => setStatisticsLoadAttempt((attempt) => attempt + 1)}>
-                重新載入
-              </button>
-            )}
-          </div>
-        )}
+        {basicStatisticsVisible&&<ScheduleReadStatus ranges={JSON.parse(statisticsMonthsKey)} ready={statisticsReady} checkedAt={statisticsCheckedAt} error={statisticsLoadError} onRetry={()=>setStatisticsLoadAttempt(n=>n+1)}/>}
         {/* ── Stats Tab ── */}
         {activeTab === "stats" && statisticsReady && (
           <div

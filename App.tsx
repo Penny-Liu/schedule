@@ -1,3 +1,5 @@
+import {subscribeLiveAccess} from "./services/liveAccessUpdates";
+import {accessiblePageAfterUpdate} from "./services/navigationAccess";
 import ErrorBoundary from './components/shared/AppErrorBoundary';
 import {setReadDiagnostics,clearReadDiagnostics} from './services/readDiagnostics';
 import {bindPageLifecycle} from "./services/pageLifecycle";
@@ -43,6 +45,16 @@ const App: React.FC = () => {
     refresh();return db.subscribe(refresh);
   },[currentPage]);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [accessNotice,setAccessNotice]=useState('');
+  useEffect(()=>{
+    if(!currentUser)return;
+    return subscribeLiveAccess(db,currentUser,latest=>{
+      setReadyPageKey('');setPageError('');setCurrentUser(latest);
+      setCurrentPage(page=>accessiblePageAfterUpdate(latest,page));
+      setAccessNotice('你的權限已更新，已依最新設定重新載入畫面。');
+    });
+  },[currentUser]);
+
 
   // Init Data from Supabase & Auto-Refresh Setup
   useEffect(() => {
@@ -286,6 +298,7 @@ const App: React.FC = () => {
         />
 
         {recoveryStatus.error&&recoveryStatus.blocked&&<div role="status" className="shrink-0 border-b border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900">{recoveryStatus.error}<button type="button" className="ml-3 underline" onClick={()=>void db.requestPageRecovery('manual')}>重新核對</button></div>}
+        {accessNotice&&<div role="status" className="shrink-0 border-b border-teal-200 bg-teal-50 px-4 py-2 text-sm text-teal-900">{accessNotice}<button type="button" className="ml-3 underline" onClick={()=>setAccessNotice('')}>關閉</button></div>}
         {/* Main Content Area */}
         <main className="flex-1 overflow-hidden relative">
           <Suspense

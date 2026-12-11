@@ -2,7 +2,7 @@ import {pageDataPlan} from './pageDataPlan';
 import {PERMISSIONS as P,UserRole,type User} from '../types';
 /** Only scheduling data needed by the visible module; published by the paired migration. */
 export function pageRealtimeTables(user:User,page:string){
- const plan=pageDataPlan(user,page),tables=new Set<string>(['settings']);
+ const plan=pageDataPlan(user,page),tables=new Set<string>(['settings','users']);
  if(plan.radio||plan.radioSupport)tables.add('shifts');
  if(plan.leaves||user.isRadiographer||[UserRole.SYSTEM_ADMIN,UserRole.SUPERVISOR].includes(user.role))tables.add('leaves');
  if(plan.doctors)tables.add('doctors');
