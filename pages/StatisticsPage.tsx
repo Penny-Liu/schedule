@@ -133,6 +133,13 @@ const StatisticsPage: React.FC<StatisticsPageProps> = ({ currentUser }) => {
   const [loadedStatisticsMonths, setLoadedStatisticsMonths] = useState("");
   const [statisticsLoadError, setStatisticsLoadError] = useState("");
   const [statisticsLoadAttempt, setStatisticsLoadAttempt] = useState(0);
+  const selectStatisticsTab=(tab:typeof activeTab)=>{
+    if(tab===activeTab)return;
+    // Clear in the same render as the tab change; an effect alone can briefly
+    // paint the previous table before its coverage check starts.
+    setLoadedStatisticsMonths('');
+    setActiveTab(tab);
+  };
   const [savingId, setSavingId] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
@@ -253,19 +260,29 @@ const StatisticsPage: React.FC<StatisticsPageProps> = ({ currentUser }) => {
         : user,
     ),
   ));
-  const statisticsReady = loadedStatisticsMonths === statisticsMonthsKey;
+  const statisticsEpoch=db.getPageReadEpoch();
+  const statisticsPageActive=db.isPageActive();
+  const basicStatisticsVisible=activeTab==='stats'||activeTab==='cycles';
+  const statisticsReadyKey=`${statisticsEpoch}:${statisticsMonthsKey}`;
+  const statisticsReady=basicStatisticsVisible&&statisticsPageActive&&loadedStatisticsMonths===statisticsReadyKey;
 
   useEffect(() => {
-    let cancelled = false;
-    setLoadedStatisticsMonths("");
-    setStatisticsLoadError("");
-    db.loadStatisticsRanges("radiographer", JSON.parse(statisticsMonthsKey), statisticsLoadAttempt > 0).then(() => {
-      if (!cancelled) setLoadedStatisticsMonths(statisticsMonthsKey);
-    }).catch((error) => {
-      if (!cancelled) setStatisticsLoadError(error.message || "班表資料載入失敗，請重試。");
-    });
-    return () => { cancelled = true; };
-  }, [statisticsMonthsKey, statisticsLoadAttempt]);
+    if(!basicStatisticsVisible||!statisticsPageActive)return;
+    let cancelled=false;
+    const load=async(force=false)=>{
+      setLoadedStatisticsMonths('');setStatisticsLoadError('');
+      try{
+        await db.loadStatisticsRanges('radiographer',JSON.parse(statisticsMonthsKey),force);
+        if(!cancelled&&statisticsEpoch===db.getPageReadEpoch())setLoadedStatisticsMonths(statisticsReadyKey);
+      }catch(error){
+        if(!cancelled&&statisticsEpoch===db.getPageReadEpoch())setStatisticsLoadError(error.message||'班表資料載入失敗，請重試。');
+        throw error;
+      }
+    };
+    void load(statisticsLoadAttempt>0).catch(()=>{});
+    const unregister=db.registerPageRefresher(()=>load(true));
+    return()=>{cancelled=true;unregister();};
+  },[statisticsMonthsKey,statisticsLoadAttempt,activeTab,statisticsEpoch,statisticsPageActive]);
 
   const [sources,setSources]=useState(readStatisticsSources);
   const {shifts,cloudSchedule,doctorShifts}=sources;
@@ -832,7 +849,7 @@ const StatisticsPage: React.FC<StatisticsPageProps> = ({ currentUser }) => {
             {/* Tab Switcher */}
             <div className="flex bg-slate-100 rounded-lg p-1 gap-1">
               <button
-                onClick={() => { showTooltip("統計表"); setActiveTab("stats"); }}
+                onClick={() => { showTooltip("統計表"); selectStatisticsTab("stats"); }}
                 className={`px-3 py-1.5 rounded text-sm font-bold transition-all ${activeTab === "stats" ? "bg-white text-indigo-700 shadow-sm" : "text-slate-500 hover:text-slate-700"}`}
               >
                 <BarChart3 size={14} className="inline md:mr-1" />
@@ -840,7 +857,7 @@ const StatisticsPage: React.FC<StatisticsPageProps> = ({ currentUser }) => {
               </button>
               {isSupervisorOrAdmin && (
                 <button
-                onClick={() => { showTooltip("個人週期"); setActiveTab("cycles"); }}
+                onClick={() => { showTooltip("個人週期"); selectStatisticsTab("cycles"); }}
                 className={`px-3 py-1.5 rounded text-sm font-bold transition-all ${activeTab === "cycles" ? "bg-white text-teal-700 shadow-sm" : "text-slate-500 hover:text-slate-700"}`}
               >
                 <Settings2 size={14} className="inline md:mr-1" />
@@ -849,7 +866,7 @@ const StatisticsPage: React.FC<StatisticsPageProps> = ({ currentUser }) => {
               )}
               {isSupervisorOrAdmin && (
                 <button
-                onClick={() => { showTooltip("設備需求"); setActiveTab("equipment"); }}
+                onClick={() => { showTooltip("設備需求"); selectStatisticsTab("equipment"); }}
                 className={`px-3 py-1.5 rounded text-sm font-bold transition-all ${activeTab === "equipment" ? "bg-white text-cyan-700 shadow-sm" : "text-slate-500 hover:text-slate-700"}`}
               >
                 <Monitor size={14} className="inline md:mr-1" />
@@ -858,7 +875,7 @@ const StatisticsPage: React.FC<StatisticsPageProps> = ({ currentUser }) => {
               )}
               {canViewWorkload && (
                 <button
-                onClick={() => { showTooltip("工作量統計"); setActiveTab("workload"); }}
+                onClick={() => { showTooltip("工作量統計"); selectStatisticsTab("workload"); }}
                 className={`px-3 py-1.5 rounded text-sm font-bold transition-all ${activeTab === "workload" ? "bg-white text-emerald-700 shadow-sm" : "text-slate-500 hover:text-slate-700"}`}
               >
                 <Activity size={14} className="inline md:mr-1" />
@@ -866,7 +883,7 @@ const StatisticsPage: React.FC<StatisticsPageProps> = ({ currentUser }) => {
               </button>
               )}
               {canViewWorkload && (
-                <button onClick={() => { showTooltip("檢查耗時"); setActiveTab("duration"); }}
+                <button onClick={() => { showTooltip("檢查耗時"); selectStatisticsTab("duration"); }}
                   aria-label="檢查耗時"
                   className={`px-3 py-1.5 rounded text-sm font-bold transition-all ${activeTab === "duration" ? "bg-white text-sky-700 shadow-sm" : "text-slate-500 hover:text-slate-700"}`}>
                   <Clock size={14} className="inline md:mr-1" /><span className="hidden md:inline">檢查耗時</span>
@@ -874,7 +891,7 @@ const StatisticsPage: React.FC<StatisticsPageProps> = ({ currentUser }) => {
               )}
               {isSupervisorOrAdmin && (
                 <button
-                onClick={() => { showTooltip("醫師工作量"); setActiveTab("physician"); }}
+                onClick={() => { showTooltip("醫師工作量"); selectStatisticsTab("physician"); }}
                 className={`px-3 py-1.5 rounded text-sm font-bold transition-all ${activeTab === "physician" ? "bg-white text-purple-700 shadow-sm" : "text-slate-500 hover:text-slate-700"}`}
               >
                 <TrendingUp size={14} className="inline md:mr-1" />

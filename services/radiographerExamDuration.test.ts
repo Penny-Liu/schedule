@@ -20,9 +20,9 @@ describe('duration data access', () => {
   let page=0;
   mocks.from.mockImplementation((table: string) => {
    if(table.endsWith('sync_days')) {
-    const q={select:vi.fn(()=>q),gte:vi.fn(()=>q),lte:vi.fn(()=>q),order:vi.fn(()=>Promise.resolve({data:[{exam_date:'2026-10-01'}],error:null}))};return q;
+    const q={select:vi.fn(()=>q),gte:vi.fn(()=>q),lte:vi.fn(()=>q),order:vi.fn(()=>Promise.resolve({data:[{exam_date:'2026-10-01',synced_at:'v1',algorithm:'actual-flow-v4',summary_count:1001}],error:null}))};return q;
    }
-   const q={select:vi.fn(()=>q),gte:vi.fn(()=>q),lte:vi.fn(()=>q),order:vi.fn(()=>q),range:vi.fn(()=>Promise.resolve({data:Array.from({length:page++ === 0 ? 1000:1},()=>({exam_date:'2026-10-01'})),error:null}))};return q;
+   const q={select:vi.fn(()=>q),gte:vi.fn(()=>q),lte:vi.fn(()=>q),order:vi.fn(()=>q),range:vi.fn(()=>Promise.resolve({data:Array.from({length:page++ === 0 ? 1000:1},(_,i)=>({exam_date:'2026-10-01',synced_at:'v1',algorithm:'actual-flow-v4',radiographer_id:`${page}-${i}`})),error:null}))};return q;
   });
   const result=await fetchExamDuration('2026-10-01','2026-10-31',undefined,'expected');
   expect(result.rows).toHaveLength(1001);expect(result.days).toHaveLength(1);
@@ -40,10 +40,10 @@ it('keeps histograms in summaries and reads quality counters separately without 
  mocks.getUser.mockResolvedValue({data:{user:{id:'expected'}},error:null});
  const q:any={select:vi.fn(()=>q),gte:vi.fn(()=>q),lte:vi.fn(()=>q),order:vi.fn(()=>q),range:vi.fn(()=>q),then:(resolve:any)=>Promise.resolve({data:[],error:null}).then(resolve)};mocks.from.mockReturnValue(q);
  await fetchExamDuration('2026-11-03','2026-12-02',undefined,'expected',{summaryOnly:true});
- const summary=q.select.mock.calls[0][0];expect(summary).toContain('duration_histogram');expect(summary).not.toContain('missing_time_count');
+ const summary=q.select.mock.calls.find(([value])=>value.includes('duration_histogram'))![0];expect(summary).toContain('duration_histogram');expect(summary).not.toContain('missing_time_count');
  vi.clearAllMocks();mocks.getUser.mockResolvedValue({data:{user:{id:'expected'}},error:null});mocks.from.mockReturnValue(q);
  await fetchExamDuration('2026-11-03','2026-12-02',undefined,'expected',{qualityOnly:true});
- const quality=q.select.mock.calls[0][0];expect(quality).toContain('missing_time_count');expect(quality).toContain('synced_at');expect(quality).not.toContain('duration_histogram');expect(mocks.from).toHaveBeenCalledTimes(1);
+ const quality=q.select.mock.calls.find(([value])=>value.includes('missing_time_count'))![0];expect(quality).toContain('missing_time_count');expect(quality).toContain('synced_at');expect(quality).not.toContain('duration_histogram');expect(mocks.from).toHaveBeenCalledTimes(3);
 });
 it('merges matching quality without changing histograms and rejects resynced or incomplete detail',async()=>{
  const {mergeDurationQuality}=await import('./radiographerExamDuration');
@@ -55,4 +55,12 @@ it('merges matching quality without changing histograms and rejects resynced or 
  expect(merged[0].missing_time_count).toBe(2);expect(merged[0].duration_histogram).toEqual(base.duration_histogram);
  expect(mergeDurationQuality([base],[{...quality,synced_at:'changed'}])).toBeNull();
  expect(mergeDurationQuality([base],[])).toBeNull();
+});
+it('does not report mixed snapshot versions as complete',async()=>{
+ mocks.getUser.mockResolvedValue({data:{user:{id:'expected'}},error:null});
+ mocks.from.mockImplementation((table:string)=>{
+  const response=table.endsWith('sync_days')?{data:[{exam_date:'2026-11-30',synced_at:'v2',algorithm:'actual-flow-v4',summary_count:1}],error:null}:{data:[{exam_date:'2026-11-30',radiographer_id:'a',metric_scope:'flow',synced_at:'v1',algorithm:'actual-flow-v4'}],error:null};
+  const q:any={select:()=>q,gte:()=>q,lte:()=>q,order:()=>q,range:()=>q,then:(resolve:any)=>Promise.resolve(response).then(resolve)};return q;
+ });
+ await expect(fetchExamDuration('2026-11-30','2026-11-30',undefined,'expected')).rejects.toThrow('暫停顯示');
 });

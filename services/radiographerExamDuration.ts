@@ -1,3 +1,4 @@
+import {readConsistentSnapshot} from './snapshotConsistency';
 import {fetchStatisticsSyncStatus} from './statisticsSyncStatus';
 import { supabase } from './supabaseClient';
 
@@ -28,6 +29,7 @@ export interface ExamDurationRow {
 export interface DurationSyncDay {
   exam_date: string;
   source_count: number;
+  summary_count?: number;
   synced_at: string;
   algorithm: string;
 }
@@ -46,7 +48,16 @@ export async function fetchExamDuration(from: string, to: string, signal?: Abort
   if (identityError || !identity.user || identity.user.id !== expectedAuthUserId) {
     throw new Error("目前安全登入與此帳號不一致或已逾期，請登出後重新登入，再查看檢查耗時。");
   }
-  const rows: ExamDurationRow[] = [];
+  const readMarkers=async()=>{
+    let query=supabase.from('radiographer_exam_duration_sync_days').select('exam_date,source_count,summary_count,synced_at,algorithm').gte('exam_date',from).lte('exam_date',to).order('exam_date');
+    if(signal)query=query.abortSignal(signal);
+    const {data,error}=await query;if(error)throw error;
+    return (data||[]) as DurationSyncDay[];
+  };
+  const result=await readConsistentSnapshot({
+    readMarkers,
+    readRows:async()=>{
+    const rows: ExamDurationRow[] = [];
   for (let offset = 0; ; offset += 1000) {
     let query = supabase.from('radiographer_exam_duration_daily').select(filters?.qualityOnly?`${durationIdentityFields},synced_at,algorithm,${durationQualityFields.join(',')}`:filters?.summaryOnly?`${durationIdentityFields},total_count,valid_count,claustrophobia_count,duration_histogram,synced_at,algorithm`:'*')
       .gte('exam_date', from).lte('exam_date', to)
@@ -60,12 +71,12 @@ export async function fetchExamDuration(from: string, to: string, signal?: Abort
     rows.push(...((data || []) as unknown as ExamDurationRow[]));
     if (!data || data.length < 1000) break;
   }
-  if(filters?.qualityOnly)return {rows,days:[] as DurationSyncDay[],syncStatus:[],syncStatusNotice:''};
-  let syncQuery = supabase.from('radiographer_exam_duration_sync_days').select('exam_date,source_count,synced_at,algorithm')
-    .gte('exam_date', from).lte('exam_date', to).order('exam_date');
-  if (signal) syncQuery = syncQuery.abortSignal(signal);
-  const { data, error } = await syncQuery;
-  if (error) throw error;
-  const status=filters?.summaryOnly?await fetchStatisticsSyncStatus('exam_duration',from,to,signal):{syncStatus:[],syncStatusNotice:''};
-  return {...status, rows, days: (data || []) as DurationSyncDay[] };
+      return rows;
+    },
+    readExtra:()=>filters?.summaryOnly?fetchStatisticsSyncStatus('exam_duration',from,to,signal):Promise.resolve({syncStatus:[],syncStatusNotice:''}),
+    rowKey:durationRowKey,
+    complete:!filters?.staffNames?.length&&!filters?.metricScopes?.length,
+    signal,
+  });
+  return {...result.extra,rows:result.rows,days:filters?.qualityOnly?[]:result.days};
 }
