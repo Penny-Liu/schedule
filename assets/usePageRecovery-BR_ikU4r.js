@@ -1,1 +1,0 @@
-import{r as s,d as u}from"./index-YiIoE4ka.js";function n(r,t=()=>!0){const e=s.useRef({run:r,allowed:t});e.current={run:r,allowed:t},s.useEffect(()=>u.registerPageRefresher(()=>e.current.run(),()=>e.current.allowed()),[])}export{n as u};
