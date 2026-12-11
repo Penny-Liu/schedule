@@ -11,7 +11,7 @@ import {
   SPECIAL_ROLES,
 } from "../types";
 import { db } from "../services/store";
-import { generateUUID } from "../services/utils";
+import { generateUUID, toLocalISOString } from "../services/utils";
 import { getLongLeaveApplicationMinDate, getLongLeaveApplicationError, isLongLeaveBeyondReviewWindow } from "../services/longLeavePolicy";
 import { isEligibleLeaveSwapCandidate } from "../services/leaveSwapCandidates";
 import {
@@ -207,7 +207,7 @@ const CalendarPicker: React.FC<CalendarPickerProps> = ({
             {days.map((d, idx) => {
               if (!d) return <div key={idx} />;
 
-              const dateStr = d.toLocaleDateString("en-CA"); // YYYY-MM-DD local
+              const dateStr = toLocalISOString(d); // YYYY-MM-DD local
               const isSelected = value === dateStr;
               const status = db.getUserStatusOnDate(userId, dateStr);
 
@@ -845,7 +845,7 @@ const LeavePage: React.FC<LeavePageProps> = ({ currentUser }) => {
       d <= endDate;
       d.setDate(d.getDate() + 1)
     ) {
-      const dateStr = d.toLocaleDateString("en-CA");
+      const dateStr = toLocalISOString(d);
 
       // MODIFIED LOGIC: Check if users are already in 'OFF' status (Coordinated/Approved)
       // Was: Checked for CANCEL_LEAVE (Meaning valid manpower).
@@ -990,7 +990,7 @@ const LeavePage: React.FC<LeavePageProps> = ({ currentUser }) => {
         );
 
         for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
-          const dateStr = d.toLocaleDateString("en-CA"); // YYYY-MM-DD
+          const dateStr = toLocalISOString(d); // YYYY-MM-DD
           const shift = shiftMap.get(`${leave.userId}-${dateStr}`);
 
           if (shift) {
@@ -1657,7 +1657,7 @@ const LeavePage: React.FC<LeavePageProps> = ({ currentUser }) => {
                 {(() => {
                   const t = new Date();
                   t.setDate(t.getDate() + 1);
-                  const tomorrowStr = t.toLocaleDateString("en-CA");
+                  const tomorrowStr = toLocalISOString(t);
 
                   const isPlanningType =
                     formData.type === LeaveType.SWAP_SHIFT ||
@@ -1740,7 +1740,7 @@ const LeavePage: React.FC<LeavePageProps> = ({ currentUser }) => {
                     minDate={(() => {
                       const t = new Date();
                       t.setDate(t.getDate() + 1);
-                      return t.toLocaleDateString("en-CA");
+                      return toLocalISOString(t);
                     })()}
                   />
                 )}

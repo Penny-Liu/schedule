@@ -1,3 +1,4 @@
+import ErrorBoundary from './components/shared/AppErrorBoundary';
 import {setReadDiagnostics,clearReadDiagnostics} from './services/readDiagnostics';
 import {bindPageLifecycle} from "./services/pageLifecycle";
 import {dataUserKey,landingPage} from "./services/pageDataPlan";
@@ -27,48 +28,6 @@ const AdministrativeSchedulePage = lazy(() => import("./pages/AdministrativeSche
 const MeetingRoomPage = lazy(() => import("./pages/MeetingRoomPage"));
 const GenePage = lazy(() => import("./pages/GenePage"));
 const SkillDashboardPage = lazy(() => import("./pages/SkillDashboardPage"));
-// Error Boundary Component
-class ErrorBoundary extends React.Component<
-  { children: React.ReactNode },
-  { hasError: boolean; error: Error | null }
-> {
-  constructor(props: { children: React.ReactNode }) {
-    super(props);
-    this.state = { hasError: false, error: null };
-  }
-
-  static getDerivedStateFromError(error: Error) {
-    return { hasError: true, error };
-  }
-
-  componentDidCatch(error: Error, errorInfo: React.ErrorInfo) {
-    console.error("Uncaught error:", error, errorInfo);
-  }
-
-  render() {
-    if (this.state.hasError) {
-      return (
-        <div className="p-8 bg-red-50 text-red-900 h-screen flex flex-col items-center justify-center">
-          <h1 className="text-2xl font-bold mb-4">Something went wrong</h1>
-          <div className="bg-white p-4 rounded shadow border border-red-200 max-w-lg overflow-auto">
-            <code className="text-sm font-mono text-red-600">
-              {this.state.error?.message || "Unknown Error"}
-            </code>
-          </div>
-          <button
-            className="mt-6 px-4 py-2 bg-red-600 text-white rounded hover:bg-red-700"
-            onClick={() => window.location.reload()}
-          >
-            Reload App
-          </button>
-        </div>
-      );
-    }
-
-    return this.props.children;
-  }
-}
-
 const App: React.FC = () => {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   useEffect(()=>{setReadDiagnostics(false);clearReadDiagnostics();},[currentUser?.id,currentUser?.role,currentUser?.authUserId]);
