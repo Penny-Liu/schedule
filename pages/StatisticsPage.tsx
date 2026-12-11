@@ -1,3 +1,5 @@
+import {createScheduleLookup} from '../services/scheduleLookup';
+import StatisticsFeaturePanel from '../components/statistics/StatisticsFeaturePanel';
 import { dispatchBackendSync } from "../services/backendSync";
 import {defaultHealthMgmtSyncRange} from '../services/healthMgmtSyncRange.mjs';
 import { validateSyncPayload } from "./syncValidation";
@@ -53,14 +55,12 @@ import { loadExcelJS } from "../services/exportLibraries";
 import { getEmploymentPause, isUserOnEmploymentPause, toLocalISOString } from "../services/utils";
 import { getRadiographerCycleMonthKey, getRadiographerDefaultDatesForMonth, getRadiographerDefaultCycleSelection } from "../services/radiographerCycleDates";
 import { getPersonalStatisticsRanges } from "../services/statisticsCoverage";
-import ExamDurationAnalysis from "../components/dashboard/ExamDurationAnalysis";
-import RadiographerWorkloadPage from "../pages/RadiographerWorkloadPage";
-import PhysicianWorkloadAnalysis from "../components/dashboard/PhysicianWorkloadAnalysis";
-import EquipmentDemandAnalysis from "../components/dashboard/EquipmentDemandAnalysis";
 
 interface StatisticsPageProps {
   currentUser: User;
 }
+
+const readStatisticsSources=()=>({shifts:db.getShifts('',''),cloudSchedule:db.getCloudScheduleEntries(),doctorShifts:[...db.doctorShifts]});
 
 const StatisticsPage: React.FC<StatisticsPageProps> = ({ currentUser }) => {
   const cycles = db.getCycles();
@@ -267,12 +267,14 @@ const StatisticsPage: React.FC<StatisticsPageProps> = ({ currentUser }) => {
     return () => { cancelled = true; };
   }, [statisticsMonthsKey, statisticsLoadAttempt]);
 
-  const shifts = db.getShifts("", "");
-  const cloudSchedule = db.getCloudScheduleEntries();
-  const doctorShifts = db.doctorShifts;
+  const [sources,setSources]=useState(readStatisticsSources);
+  const {shifts,cloudSchedule,doctorShifts}=sources;
+  const shiftLookup=useMemo(()=>createScheduleLookup(shifts,shift=>shift.userId),[shifts]);
+  const cloudLookup=useMemo(()=>createScheduleLookup(cloudSchedule,shift=>shift.proofreaderUserId),[cloudSchedule]);
+  const doctorShiftLookup=useMemo(()=>createScheduleLookup(doctorShifts,shift=>shift.doctorId),[doctorShifts]);
 
-  const hasWorkedInRange = (user: User, range: string[]) => {
-    return shifts.some(
+  const hasWorkedInRange = (user: User, range: string[], lookup=shiftLookup) => {
+    return lookup.forPerson(user.id).some(
       (s) =>
         s.userId === user.id &&
         range.includes(s.date) &&
@@ -285,6 +287,8 @@ const StatisticsPage: React.FC<StatisticsPageProps> = ({ currentUser }) => {
   // Sync radiographers with DB and handle updates
   useEffect(() => {
     const refreshData = () => {
+      const nextSources=readStatisticsSources();setSources(nextSources);
+      const nextShiftLookup=createScheduleLookup(nextSources.shifts,shift=>shift.userId);
       setRadiographers((previous) =>
         db
           .getUsers()
@@ -292,11 +296,11 @@ const StatisticsPage: React.FC<StatisticsPageProps> = ({ currentUser }) => {
             (u) =>
               u.isRadiographer === true &&
               !u.isPartTime &&
-              (u.isActive !== false || hasWorkedInRange(u, selectedMonthDateRange)) &&
+              (u.isActive !== false || hasWorkedInRange(u, selectedMonthDateRange,nextShiftLookup)) &&
               (!selectedMonthDateRange.some((date) =>
                 isUserOnEmploymentPause(u, date),
               ) ||
-                hasWorkedInRange(u, selectedMonthDateRange)),
+                hasWorkedInRange(u, selectedMonthDateRange,nextShiftLookup)),
           ).map((user) => pendingCycleEdits.current.has(user.id)
             ? previous.find((draft) => draft.id === user.id) || user
             : user),
@@ -363,13 +367,11 @@ const StatisticsPage: React.FC<StatisticsPageProps> = ({ currentUser }) => {
 
       effectiveRange.forEach((dateStr) => {
         // Cloud Proofreading count should be independent of OFF status
-        const cloudShifts = cloudSchedule.filter((cs) => {
+        const cloudShifts = cloudLookup.forPersonDate(user.id,dateStr).filter((cs) => {
           if (cs.date !== dateStr || cs.proofreaderUserId !== user.id)
             return false;
 
-          const dShift = doctorShifts.find(
-            (s) => s.date === dateStr && s.doctorId === cs.doctorId,
-          );
+          const dShift = doctorShiftLookup.first(cs.doctorId,dateStr);
           if (!dShift) return false;
 
           const station = (
@@ -411,9 +413,7 @@ const StatisticsPage: React.FC<StatisticsPageProps> = ({ currentUser }) => {
         let station = StationDefault.UNASSIGNED as string;
         let roles: string[] = [];
 
-        const manualShift = shifts.find(
-          (s) => s.userId === user.id && s.date === dateStr,
-        );
+        const manualShift = shiftLookup.first(user.id,dateStr);
         if (manualShift) {
           station = manualShift.station;
           roles = manualShift.specialRoles || [];
@@ -1383,19 +1383,19 @@ const StatisticsPage: React.FC<StatisticsPageProps> = ({ currentUser }) => {
         {/* ── Workload Tab ── */}
         {activeTab === "workload" && canViewWorkload && (
           <div className="absolute inset-0 z-10">
-            <RadiographerWorkloadPage currentUser={currentUser} />
+            <StatisticsFeaturePanel feature="workload" currentUser={currentUser} />
           </div>
         )}
 
-        {activeTab === "duration" && canViewWorkload && <ExamDurationAnalysis currentUser={currentUser} />}
+        {activeTab === "duration" && canViewWorkload && <StatisticsFeaturePanel feature="duration" currentUser={currentUser} />}
 
         {/* ── Physician Workload Tab ── */}
         {activeTab === "physician" && isSupervisorOrAdmin && (
-          <PhysicianWorkloadAnalysis currentUser={currentUser} />
+          <StatisticsFeaturePanel feature="physician" currentUser={currentUser} />
         )}
 
         {activeTab === "equipment" && isSupervisorOrAdmin && (
-          <EquipmentDemandAnalysis />
+          <StatisticsFeaturePanel feature="equipment" currentUser={currentUser} />
         )}
       </div>
     </div>
