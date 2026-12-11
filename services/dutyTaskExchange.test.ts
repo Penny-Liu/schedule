@@ -94,42 +94,54 @@ describe("duty task exchange", () => {
     ).toContain("上班狀態");
   });
 
-  it("rejects missing qualifications and incompatible roles or stations", () => {
-    expect(
-      getDutyTaskExchangeError({
-        ...validInput(),
-        target: { ...target, capabilities: [] },
-      }),
-    ).toContain("不具備");
-    expect(
-      getDutyTaskExchangeError({
-        ...validInput(),
-        targetAtStart: shift("target", "2026-12-01", [SPECIAL_ROLES.LATE]),
-      }),
-    ).toContain("衝突");
-    expect(
-      getDutyTaskExchangeError({
-        ...validInput(),
-        targetAtStart: shift("target", "2026-12-01", [SPECIAL_ROLES.DAZHI_SUPPORT]),
-      }),
-    ).toContain("衝突");
-    expect(
-      getDutyTaskExchangeError({
-        ...validInput(),
-        targetAtStart: shift("target", "2026-12-01", [], StationDefault.REMOTE),
-      }),
-    ).toContain("衝突");
-    expect(
-      getDutyTaskExchangeError({
-        ...validInput(),
-        requestorAtReturn: shift(
-          "requestor",
-          "2026-12-03",
-          [],
-          StationDefault.REMOTE,
-        ),
-      }),
-    ).toContain("衝突");
+  it("retains qualification and duplicate-task checks", () => {
+    expect(getDutyTaskExchangeError({...validInput(), target: {...target, capabilities: []}})).toContain("不具備");
+    expect(getDutyTaskExchangeError({...validInput(), targetAtStart: shift("target", "2026-12-01", [SPECIAL_ROLES.OPENING])})).toContain("衝突");
+  });
+
+  it.each([
+    [SPECIAL_ROLES.OPENING, SPECIAL_ROLES.ASSIST],
+    [SPECIAL_ROLES.ASSIST, SPECIAL_ROLES.OPENING],
+    [SPECIAL_ROLES.LATE, SPECIAL_ROLES.ASSIST],
+    [SPECIAL_ROLES.ASSIST, SPECIAL_ROLES.LATE],
+  ])("exchanges %s and %s on the same or different dates", (outgoing, incoming) => {
+    for (const sameDate of [true, false]) {
+      const input = validInput();
+      input.requestor = {...requestor, capabilities: [...Object.values(SPECIAL_ROLES)]};
+      input.target = {...target, capabilities: [...Object.values(SPECIAL_ROLES)]};
+      input.roleToSwap = outgoing; input.targetRoleToSwap = incoming;
+      input.requestorAtStart!.specialRoles = [outgoing];
+      input.targetAtReturn!.specialRoles = [incoming];
+      if (sameDate) {
+        input.returnDate = input.startDate;
+        input.targetAtStart!.specialRoles = [incoming];
+      }
+      expect(getDutyTaskExchangeError(input)).toBeUndefined();
+      const updates = buildDutyTaskExchangeUpdates(input);
+      expect(updates.find(s => s.userId === 'requestor' && s.date === input.returnDate)!.specialRoles).toEqual([incoming]);
+      expect(updates.find(s => s.userId === 'target' && s.date === input.startDate)!.specialRoles).toEqual([outgoing]);
+    }
+  });
+
+  it("allows manual exchange with other tasks and stations, preserving them", () => {
+    const input = validInput();
+    input.targetAtStart = shift('target', input.startDate, [SPECIAL_ROLES.SCHEDULER, SPECIAL_ROLES.DAZHI_SUPPORT], StationDefault.REMOTE);
+    input.requestorAtReturn!.station = '場控';
+    const updates = buildDutyTaskExchangeUpdates(input);
+    expect(updates[1].specialRoles).toEqual([SPECIAL_ROLES.SCHEDULER, SPECIAL_ROLES.DAZHI_SUPPORT, SPECIAL_ROLES.OPENING]);
+    expect(updates[1].station).toBe(StationDefault.REMOTE);
+  });
+
+  it("rejects a resulting assist + late combination in either person's shift", () => {
+    const input = validInput();
+    input.requestorAtReturn!.specialRoles = [SPECIAL_ROLES.ASSIST];
+    expect(getDutyTaskExchangeError(input)).toContain('衝突');
+    input.requestorAtReturn!.specialRoles = [];
+    input.roleToSwap = SPECIAL_ROLES.ASSIST;
+    input.requestorAtStart!.specialRoles = [SPECIAL_ROLES.ASSIST];
+    input.target = {...target, capabilities: [SPECIAL_ROLES.ASSIST]};
+    input.targetAtStart!.specialRoles = [SPECIAL_ROLES.LATE];
+    expect(getDutyTaskExchangeError(input)).toContain('衝突');
   });
 
   it("changes only the exchanged tasks and preserves each shift's other data", () => {

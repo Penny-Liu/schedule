@@ -22,35 +22,15 @@ export interface DutyTaskExchangeInput {
   targetAtReturn?: Shift;
 }
 
-const compatibleRolesByIncoming: Record<string, string[]> = {
-  [SPECIAL_ROLES.OPENING]: [SPECIAL_ROLES.ASSIST, "配合銷假"],
-  [SPECIAL_ROLES.LATE]: ["配合銷假"],
-  [SPECIAL_ROLES.ASSIST]: [SPECIAL_ROLES.OPENING, "配合銷假"],
-  [SPECIAL_ROLES.SCHEDULER]: ["配合銷假"],
-};
-
 const isWorking = (shift?: Shift) =>
   !!shift && ![SYSTEM_OFF, "OFF", "SYSTEM_OFF"].includes(shift.station);
 
-function canReceiveRole(shift: Shift, role: string) {
-  const existingRoles = shift.specialRoles || [];
-  if (!DUTY_EXCHANGE_ROLES.includes(role as (typeof DUTY_EXCHANGE_ROLES)[number])) {
-    return false;
-  }
-  if (existingRoles.includes(role)) return false;
-  if (
-    [SPECIAL_ROLES.OPENING, SPECIAL_ROLES.LATE].includes(
-      role as (typeof SPECIAL_ROLES.OPENING | typeof SPECIAL_ROLES.LATE),
-    ) &&
-    (shift.station.includes("場控") ||
-      shift.station.includes("遠") ||
-      shift.station.includes("大直"))
-  ) {
-    return false;
-  }
-  return existingRoles.every((existing) =>
-    compatibleRolesByIncoming[role]?.includes(existing),
-  );
+/** Manual task changes only forbid duplicate tasks and assist + late together. */
+export function canReceiveDutyRole(shift: Shift, role: string): boolean {
+  if (!DUTY_EXCHANGE_ROLES.includes(role as (typeof DUTY_EXCHANGE_ROLES)[number])) return false;
+  const roles = [...(shift.specialRoles || []), role];
+  return !(shift.specialRoles || []).includes(role) &&
+    !(roles.includes(SPECIAL_ROLES.ASSIST) && roles.includes(SPECIAL_ROLES.LATE));
 }
 
 export function getDutyTaskExchangeError(
@@ -118,10 +98,10 @@ export function getDutyTaskExchangeError(
         ),
       }
     : effectiveRequestorAtReturn!;
-  if (!canReceiveRole(targetAfterGivingTask, roleToSwap)) {
+  if (!canReceiveDutyRole(targetAfterGivingTask, roleToSwap)) {
     return `對方在 ${startDate} 的崗位或既有任務與「${roleToSwap}」衝突。`;
   }
-  if (!canReceiveRole(requestorAfterGivingTask, targetRoleToSwap)) {
+  if (!canReceiveDutyRole(requestorAfterGivingTask, targetRoleToSwap)) {
     return `申請人在 ${returnDate} 的崗位或既有任務與「${targetRoleToSwap}」衝突。`;
   }
 }

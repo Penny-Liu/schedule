@@ -6,6 +6,7 @@ import { mergeStatisticsRanges, missingStatisticsRanges, type StatisticsRange } 
 import { validatePreLeavePriority } from "./preLeavePriority";
 import {
   buildDutyTaskExchangeUpdates,
+  canReceiveDutyRole,
   type DutyTaskExchangeInput,
 } from "./dutyTaskExchange";
 import {
@@ -3266,6 +3267,18 @@ class Store {
               : Object.values(SPECIAL_ROLES).includes(r),
           );
 
+          if (!targetShift || rolesToSwap.length === 0 ||
+              !rolesToSwap.every(role => targetUser?.capabilities?.includes(role))) {
+            throw new Error("任務或接班資格已變更，請重新確認。");
+          }
+          let checkedTarget = targetShift;
+          for (const role of rolesToSwap) {
+            if (!canReceiveDutyRole(checkedTarget, role)) {
+              throw new Error("任務轉交後不可重複任務或同時兼任輔班及晚班。");
+            }
+            checkedTarget = {...checkedTarget, specialRoles: [...checkedTarget.specialRoles, role]};
+          }
+
           // A. Remove role from Requestor (Preserve other roles/station)
           const newRequestorRoles = requestorShift.specialRoles.filter(
             (r) => !rolesToSwap.includes(r),
@@ -3298,7 +3311,7 @@ class Store {
 
           // 記錄任務調整操作日誌
           const requestorUser = this.users.find((u) => u.id === leave.userId);
-          const targetUser = this.users.find(
+          const transferTargetUser = this.users.find(
             (u) => u.id === leave.targetUserId,
           );
           this.logOperation("update", "radiographer", {
@@ -3307,9 +3320,9 @@ class Store {
             requestorId: leave.userId,
             requestorName: requestorUser?.name || leave.userId,
             targetId: leave.targetUserId,
-            targetName: targetUser?.name || leave.targetUserId,
+            targetName: transferTargetUser?.name || leave.targetUserId,
             task: leave.roleToSwap || rolesToSwap.join(", "),
-            note: `任務轉交：${requestorUser?.name || leave.userId} 將 ${leave.roleToSwap || rolesToSwap.join(", ")} 任務轉給 ${targetUser?.name || leave.targetUserId}`,
+            note: `任務轉交：${requestorUser?.name || leave.userId} 將 ${leave.roleToSwap || rolesToSwap.join(", ")} 任務轉給 ${transferTargetUser?.name || leave.targetUserId}`,
           });
         }
       }

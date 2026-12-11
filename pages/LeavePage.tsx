@@ -16,6 +16,7 @@ import { getLongLeaveApplicationMinDate, getLongLeaveApplicationError, isLongLea
 import { isEligibleLeaveSwapCandidate } from "../services/leaveSwapCandidates";
 import {
   DUTY_EXCHANGE_ROLES,
+  canReceiveDutyRole,
   getDutyTaskExchangeError,
 } from "../services/dutyTaskExchange";
 import {
@@ -471,51 +472,8 @@ const LeavePage: React.FC<LeavePageProps> = ({ currentUser }) => {
           // Must have the skill for myRole
           if (!u.capabilities?.includes(roleToCheck)) return false;
 
-          // Must not already have a special role (to keep it simple, or check specific conflicts)
           const theirShift = shifts.find((s) => s.userId === u.id);
-          // if (theirShift && theirShift.specialRoles.length > 0) return false; // OLD STRICT LOGIC
-
-          // NEW LOGIC: Allow Opening + Assist
-          const theirRoles = theirShift?.specialRoles || [];
-
-          // 1. Universal Blockers: Late & Scheduler cannot coexist with anything (on them)
-          if (
-            theirRoles.includes(SPECIAL_ROLES.LATE) ||
-            theirRoles.includes(SPECIAL_ROLES.SCHEDULER)
-          )
-            return false;
-
-          // 2. If we are swapping LATE or SCHEDULER to them, they must be completely free
-          if (
-            roleToCheck === SPECIAL_ROLES.LATE ||
-            roleToCheck === SPECIAL_ROLES.SCHEDULER
-          ) {
-            return theirRoles.length === 0;
-          }
-
-          // 3. Coexistence Rules for OPENING / ASSIST
-          if (roleToCheck === SPECIAL_ROLES.OPENING) {
-            // Can have ASSIST. Cannot have OPENING (Duplicate).
-            if (theirRoles.includes(SPECIAL_ROLES.OPENING)) return false;
-            // Ensure no other unexpected roles (other than ASSIST)
-            const others = theirRoles.filter((r) => r !== SPECIAL_ROLES.ASSIST);
-            if (others.length > 0) return false;
-            return true;
-          }
-
-          if (roleToCheck === SPECIAL_ROLES.ASSIST) {
-            // Can have OPENING. Cannot have ASSIST (Duplicate).
-            if (theirRoles.includes(SPECIAL_ROLES.ASSIST)) return false;
-            // Ensure no other unexpected roles (other than OPENING)
-            const others = theirRoles.filter(
-              (r) => r !== SPECIAL_ROLES.OPENING,
-            );
-            if (others.length > 0) return false;
-            return true;
-          }
-
-          // Fallback: For any other role, require empty
-          return theirRoles.length === 0;
+          return !!theirShift && canReceiveDutyRole(theirShift, roleToCheck);
         });
 
         if (validCandidates.length === 0) {
