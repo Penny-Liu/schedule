@@ -46,7 +46,7 @@ describe('active-page catch-up',()=>{
  it('retains unsaved drafts without fetching over them, then permits an explicit retry',async()=>{
   let dirty=true;const child=vi.fn(async()=>{});db.registerPageRefresher(child,()=>!dirty);
   const blocked=db.requestPageRecovery();await settle();await blocked;
-  expect(store.initializeAuthData).not.toHaveBeenCalled();expect(child).not.toHaveBeenCalled();expect(db.getPageRecoveryStatus()).toMatchObject({blocked:true,error:expect.stringContaining('未儲存')});
+  expect(store.initializeAuthData).toHaveBeenCalledTimes(1);expect(child).not.toHaveBeenCalled();expect(db.getPageRecoveryStatus()).toMatchObject({blocked:true,error:expect.stringContaining('未儲存')});
   dirty=false;const retry=db.requestPageRecovery('manual');await settle();await retry;expect(child).toHaveBeenCalledTimes(1);expect(db.getPageRecoveryStatus().error).toBe('');
  });
  it('reports source read errors and leaves the page eligible for a retry',async()=>{
@@ -63,11 +63,23 @@ describe('active-page catch-up',()=>{
   db.setPageActivity(false);await db.requestPageRecovery();expect(store.initializeAuthData).not.toHaveBeenCalled();
   db.setPageActivity(true);const pending=db.requestPageRecovery('focus');await settle();await pending;expect(store.initializeAuthData).toHaveBeenCalledTimes(1);
  });
- it('requires a new login if the server-side account permissions changed',async()=>{
+ it('accepts refreshed permissions without retaining data from the previous access scope',async()=>{
+  store.shifts=[{id:'old'}];
   store.initializeAuthData.mockImplementation(async()=>{store.users=[{...user,permissions:['changed']}];});
   const pending=db.requestPageRecovery();await settle();await pending;
-  expect(db.getPageRecoveryStatus().error).toContain('權限已變更');expect(store.fetchPaginated).not.toHaveBeenCalled();
-  await expect(db.initializeDataForUser(user)).rejects.toThrow('權限已變更');
+  expect(store.currentUser.permissions).toContain('changed');expect(store.needsReauthentication).toBe(false);
+  expect(store.shifts).toEqual([]);expect(store.fetchPaginated).not.toHaveBeenCalled();
+ });
+ it('checks revoked permissions even when an old editor has unsaved changes',async()=>{
+  db.registerPageRefresher(vi.fn(),()=>false);
+  store.initializeAuthData.mockImplementation(async()=>{store.users=[{...user,permissions:['changed']}];});
+  const pending=db.requestPageRecovery();await settle();await pending;
+  expect(store.currentUser.permissions).toContain('changed');expect(db.getPageRecoveryStatus().error).toBe('');
+ });
+ it('still requires login after account deactivation',async()=>{
+  store.initializeAuthData.mockImplementation(async()=>{store.users=[{...user,isActive:false}];});
+  const pending=db.requestPageRecovery();await settle();await pending;
+  expect(store.needsReauthentication).toBe(true);expect(db.getPageRecoveryStatus().error).toContain('安全登入');
  });
  it('replays a live update received during a snapshot instead of losing it to an older HTTP row',()=>{
   store.pageLoads.set('health_mgmt',{pending:1,error:'',year:2026,month:12});

@@ -1,3 +1,4 @@
+import {validateRadiographerShiftBatch} from "./shiftChangeReview";
 import {ScopedRealtime} from "./scopedRealtime";
 import {pageRealtimeTables} from "./realtimeScope";
 import {dataUserKey,landingPage,pageDataPlan,pageDateWindow,workloadMonthFilter,visibleMonthKeys} from "./pageDataPlan";
@@ -138,6 +139,51 @@ export const normalizeUserPermissions = (
   role === UserRole.VIEWER
     ? [...getPermissionsByRole(UserRole.VIEWER), ...(permissions || []).filter(permission => permission === DEVELOPER_SANDBOX)]
     : permissions || getPermissionsByRole(role);
+
+/** Same effective permissions used by login, live refresh and the staff preview. */
+export function resolveLoadedUserPermissions(user:Pick<User,'role'|'permissions'|'isRadiographer'|'isHealthMgmt'>):string[]{
+  let permissions = user.permissions !== null && user.permissions !== undefined
+      ? [...user.permissions] : getPermissionsByRole(user.role);
+
+  if (permissions.includes("staff_edit") || permissions.includes("settings_edit")) {
+    if (user.isHealthMgmt && !permissions.includes("health_mgmt_edit")) permissions.push("health_mgmt_edit");
+    if (user.isRadiographer && !permissions.includes("edit_cloud_schedule")) permissions.push("edit_cloud_schedule");
+  }
+  if (user.isHealthMgmt && !permissions.includes("health_mgmt_view")) permissions.push("health_mgmt_view");
+
+  // Legacy mapping: automatically grant new dashboard permissions to existing users who should have them
+  const hasAnyNewDashPerm = permissions.includes(PERMISSIONS.VIEW_DASHBOARD_STAFF) ||
+            permissions.includes(PERMISSIONS.VIEW_DASHBOARD_STATION) ||
+            permissions.includes(PERMISSIONS.VIEW_DASHBOARD_TODAY);
+
+  if (!hasAnyNewDashPerm) {
+    if (user.role === UserRole.SUPERVISOR || user.role === UserRole.SYSTEM_ADMIN || user.role === UserRole.SCHEDULER || user.role === UserRole.RADIOGRAPHER_STAFF) {
+      permissions.push(PERMISSIONS.VIEW_DASHBOARD_STAFF);
+      permissions.push(PERMISSIONS.VIEW_DASHBOARD_STATION);
+      permissions.push(PERMISSIONS.VIEW_DASHBOARD_TODAY);
+    }
+  }
+  if (user.isRadiographer && !permissions.includes("physician_view")) permissions.push("physician_view");
+
+  // Meeting-room access used to be open to every signed-in role.
+  // Preserve that behavior for existing non-viewer accounts while the
+  // public VIEWER remains intentionally read-only.
+  if (
+    user.role !== UserRole.VIEWER &&
+    !permissions.includes(PERMISSIONS.VIEW_MEETING_ROOM) &&
+    !permissions.includes(PERMISSIONS.EDIT_MEETING_ROOM)
+  ) {
+    permissions.push(...MEETING_ROOM_FULL_ACCESS);
+  }
+
+  // The announced VIEWER credential is public. Never honor custom or
+  // legacy permissions that could expand it beyond the approved views.
+  if (user.role === UserRole.VIEWER) {
+    permissions = [...getPermissionsByRole(UserRole.VIEWER), ...(user.permissions || []).filter((permission: string) => permission === DEVELOPER_SANDBOX)];
+  }
+
+  return Array.from(new Set(permissions));
+}
 
 import { fetchAssistantData, AssistantData } from "./assistantService";
 import { DEVELOPER_SANDBOX, isDeveloperSandboxActive, syncSandboxPersonalPassword } from './developerSandbox';
@@ -704,47 +750,7 @@ class Store {
             }
           }
 
-          let permissions = mappedUser.permissions !== null && mappedUser.permissions !== undefined
-              ? [...mappedUser.permissions] : getPermissionsByRole(mappedUser.role);
-
-          if (permissions.includes("staff_edit") || permissions.includes("settings_edit")) {
-            if (mappedUser.isHealthMgmt && !permissions.includes("health_mgmt_edit")) permissions.push("health_mgmt_edit");
-            if (mappedUser.isRadiographer && !permissions.includes("edit_cloud_schedule")) permissions.push("edit_cloud_schedule");
-          }
-          if (mappedUser.isHealthMgmt && !permissions.includes("health_mgmt_view")) permissions.push("health_mgmt_view");
-          
-          // Legacy mapping: automatically grant new dashboard permissions to existing users who should have them
-          const hasAnyNewDashPerm = permissions.includes(PERMISSIONS.VIEW_DASHBOARD_STAFF) || 
-                                    permissions.includes(PERMISSIONS.VIEW_DASHBOARD_STATION) || 
-                                    permissions.includes(PERMISSIONS.VIEW_DASHBOARD_TODAY);
-          
-          if (!hasAnyNewDashPerm) {
-            if (mappedUser.role === UserRole.SUPERVISOR || mappedUser.role === UserRole.SYSTEM_ADMIN || mappedUser.role === UserRole.SCHEDULER || mappedUser.role === UserRole.RADIOGRAPHER_STAFF) {
-              permissions.push(PERMISSIONS.VIEW_DASHBOARD_STAFF);
-              permissions.push(PERMISSIONS.VIEW_DASHBOARD_STATION);
-              permissions.push(PERMISSIONS.VIEW_DASHBOARD_TODAY);
-            }
-          }
-          if (mappedUser.isRadiographer && !permissions.includes("physician_view")) permissions.push("physician_view");
-
-          // Meeting-room access used to be open to every signed-in role.
-          // Preserve that behavior for existing non-viewer accounts while the
-          // public VIEWER remains intentionally read-only.
-          if (
-            mappedUser.role !== UserRole.VIEWER &&
-            !permissions.includes(PERMISSIONS.VIEW_MEETING_ROOM) &&
-            !permissions.includes(PERMISSIONS.EDIT_MEETING_ROOM)
-          ) {
-            permissions.push(...MEETING_ROOM_FULL_ACCESS);
-          }
-
-          // The announced VIEWER credential is public. Never honor custom or
-          // legacy permissions that could expand it beyond the approved views.
-          if (mappedUser.role === UserRole.VIEWER) {
-            permissions = [...getPermissionsByRole(UserRole.VIEWER), ...(mappedUser.permissions || []).filter((permission: string) => permission === DEVELOPER_SANDBOX)];
-          }
-
-          return { ...mappedUser, permissions: Array.from(new Set(permissions)) };
+          return { ...mappedUser, permissions: resolveLoadedUserPermissions(mappedUser) };
         });
         this.connectionStatus = { type: "Supabase", details: `Loaded ${this.users.length} users` };
       } else {
@@ -1207,7 +1213,7 @@ class Store {
       for(const key of this.moduleMonths){const value=JSON.parse(key);if(pageRealtimeTables(user,value[1]).some(table=>newlyActive.includes(table)))this.moduleMonths.delete(key);}
     }
     this.realtimeTables=tables;
-    await this.realtime.setScope(dataUserKey(user),tables);
+    await this.realtime.setScope(dataUserKey(user),tables,{users:`id=eq.${user.id}`});
   }
   setPageActivity(active:boolean,online=this.online){
     const wasActive=this.isPageActive();this.foreground=active;this.online=online;
@@ -1254,19 +1260,33 @@ class Store {
   private async recoverPage(user:User,page:string,identity:string,epoch:number){
     const current=()=>epoch===this.pageReadEpoch&&dataUserKey(this.currentUser)===identity&&this.activeDataPage===page&&this.isPageActive();
     if(!current())return;
-    if([...this.pageRefreshers].some(entry=>entry.page===page&&entry.identity===identity&&!entry.allowed())){
-      this.recoveryStatus={...this.recoveryStatus,blocked:true,error:'有未儲存的變更，請先儲存或放棄，再重新核對資料。'};return;
-    }
     if(user.authUserId){const result=await supabase.auth.getUser();if(!current())return;if(result.error||result.data.user?.id!==user.authUserId){this.needsReauthentication=true;throw new Error('安全登入已變更，請重新登入後繼續');}}
     await this.initializeAuthData(true);if(!current())return;
     if(this.authLoadError)throw new Error(this.authLoadError);
     const latest=this.users.find(person=>person.id===user.id);
-    if(!latest||latest.isActive===false||latest.mustChangePassword||dataUserKey(latest)!==identity){this.needsReauthentication=true;void this.realtime.stop();throw new Error('帳號或權限已變更，請重新登入後繼續');}
+    if(this.applyAccessRefresh(latest)==='reauthenticate')throw new Error('安全登入已變更，請重新登入後繼續');
+    if(dataUserKey(this.currentUser)!==identity)return;
+    if([...this.pageRefreshers].some(entry=>entry.page===page&&entry.identity===identity&&!entry.allowed())){
+      this.recoveryStatus={...this.recoveryStatus,blocked:true,error:'有未儲存的變更，請先儲存或放棄，再重新核對資料。'};return;
+    }
+
     await this.initializeDataForUser(user,true,page,{visibleOnly:true});if(!current())return;
     await Promise.all([...this.pageRefreshers].filter(entry=>entry.page===page&&entry.identity===identity).map(entry=>this.pageRefreshers.has(entry)?entry.run():Promise.resolve()));
     if(!current())return;
     this.realtimeInterrupted=!this.realtime.isConnected;this.lastRecoveryKey=`${identity}:${page}`;this.lastRecoveryTime=Date.now();
     this.recoveryStatus={refreshing:true,error:this.realtimeInterrupted?'目前資料已核對，即時連線仍在重連。':'',blocked:this.realtimeInterrupted,lastSuccess:Date.now()};
+  }
+  /** Accept only freshly loaded account data; password/account changes still require login. */
+  applyAccessRefresh(latest:User|undefined):'unchanged'|'updated'|'reauthenticate'{
+    const previous=this.currentUser;
+    if(!previous)return 'unchanged';
+    if(latest)latest={...latest,permissions:resolveLoadedUserPermissions(latest)};
+    if(!latest||latest.id!==previous.id||latest.isActive===false||latest.mustChangePassword||latest.authUserId!==previous.authUserId||latest.password!==previous.password){
+      this.needsReauthentication=true;void this.realtime.stop();return 'reauthenticate';
+    }
+    if(dataUserKey(latest)===dataUserKey({...previous,permissions:resolveLoadedUserPermissions(previous)}))return 'unchanged';
+    this.resetModuleData();this.moduleIdentity='';this.currentUser=latest;this.notifyListeners();
+    return 'updated';
   }
   private receivePageChange(table:string,payload:any){
     if(this.pendingStatisticsReads||this.moduleRequests.size||this.getPageLoadStatus(this.activeDataPage).pending||this.recoveryStatus.refreshing){this.bufferedChanges.push({table,payload});return;}
@@ -1277,6 +1297,7 @@ class Store {
     const changes=this.bufferedChanges.splice(0);for(const change of changes)this.applyPageChange(change.table,change.payload);
   }
   private applyPageChange(table:string,payload:any){
+    if(table==='users'){if((payload.new?.id||payload.old?.id)===this.currentUser?.id)void this.requestPageRecovery('manual');return;}
     const handlers:Record<string,(value:any)=>void>={shifts:value=>this.handleRealtimeShiftUpdate(value),health_mgmt_shifts:value=>this.handleRealtimeHMShiftUpdate(value),health_mgmt_staff:value=>this.handleRealtimeHMStaffUpdate(value),doctors:value=>this.handleRealtimeDoctorUpdate(value),doctor_shifts:value=>this.handleRealtimeDoctorShiftUpdate(value),leaves:value=>this.handleRealtimeLeaveUpdate(value),settings:value=>this.handleRealtimeSettingsUpdate(value),anesthesia_staff:value=>this.handleRealtimeAnesStaffUpdate(value),anesthesia_shifts:value=>this.handleRealtimeAnesShiftUpdate(value),meeting_room_bookings:value=>this.handleRealtimeMeetingRoomUpdate(value),gene_appointments:value=>this.handleRealtimeGeneAppointmentUpdate(value)};
     if(table==='cloud_schedule_entries'){
       const row=payload.new||{},old=payload.old||{};this.cloudScheduleEntries=this.cloudScheduleEntries.filter(entry=>entry.id!==(row.id||old.id));
@@ -2328,6 +2349,10 @@ class Store {
     this.users = this.users.map((u) =>
       u.id === id ? { ...u, ...normalizedUpdates } : u,
     );
+    if(this.currentUser?.id===id){
+      const result=this.applyAccessRefresh(this.users.find(u=>u.id===id));
+      if(result==='reauthenticate')this.recoveryStatus={...this.recoveryStatus,error:'安全登入已變更，請重新登入後繼續',blocked:false};
+    }
     this.notifyListeners();
     return { temporaryPassword };
   }
@@ -2621,6 +2646,8 @@ class Store {
   }
 
   async upsertShift(shift: Shift) {
+    const validation=validateRadiographerShiftBatch([shift]);
+    if(validation)return {error:new Error(validation)};
     if (shift.station === "休假" || shift.station === "OFF" || shift.station === "SYSTEM_OFF") {
       shift.specialRoles = [];
       shift.supportLocation = undefined;
@@ -3881,6 +3908,8 @@ class Store {
 
   // Batch Upsert
   async upsertShifts(shiftsToUpsert: Shift[]) {
+    const validation=validateRadiographerShiftBatch(shiftsToUpsert);
+    if(validation)return {error:new Error(validation)};
     if (shiftsToUpsert.length === 0) return { error: null };
 
     const previousShifts = new Map<string, Shift | undefined>();

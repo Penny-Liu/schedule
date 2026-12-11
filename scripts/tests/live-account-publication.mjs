@@ -1,0 +1,13 @@
+import {readFile} from 'node:fs/promises';
+import {resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import assert from 'node:assert/strict';
+if(!process.env.PGLITE_MODULE)throw new Error('Set PGLITE_MODULE; this script uses isolated in-memory PostgreSQL only.');
+const {PGlite}=await import(pathToFileURL(resolve(process.env.PGLITE_MODULE)).href);
+const db=new PGlite();
+await db.exec('create table users(id text primary key);alter table users enable row level security;create publication supabase_realtime;');
+const sql=await readFile(new URL('../../supabase/migrations/20261211111244_live_account_access_updates.sql',import.meta.url),'utf8');
+await db.exec(sql);await db.exec(sql);
+assert.equal((await db.query("select count(*)::int n from pg_publication_tables where pubname='supabase_realtime' and tablename='users'")).rows[0].n,1);
+assert.equal((await db.query("select relrowsecurity from pg_class where oid='public.users'::regclass")).rows[0].relrowsecurity,true);
+await db.close();console.log('Own-account publication migration is idempotent and preserves RLS.');

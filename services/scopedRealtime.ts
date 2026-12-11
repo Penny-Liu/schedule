@@ -11,8 +11,8 @@ export class ScopedRealtime {
  private releaseWait:(()=>void)|undefined;
  get isConnected(){return this.connected;}
  constructor(private client:RealtimeClient,private payload:(table:string,value:any)=>void,private recovered:()=>void,private lost:(status:string)=>void,private waitMs=1500){}
- setScope(identity:string,tables:string[]):Promise<void>{
-  const unique=[...new Set(tables)].sort(),desired=unique.length?JSON.stringify([identity,unique]):'';
+ setScope(identity:string,tables:string[],filters:Record<string,string>={}):Promise<void>{
+  const unique=[...new Set(tables)].sort(),desired=unique.length?JSON.stringify([identity,unique,filters]):'';
   if(desired===this.desired&&(!unique.length||this.connected||this.joining))return this.queue;
   const replacingBroken=desired===this.desired&&!!unique.length&&!this.connected&&!this.joining;
   this.desired=desired;this.connected=false;this.joining=unique.length>0;const revision=++this.revision;
@@ -29,7 +29,7 @@ export class ScopedRealtime {
    try{
     const channel=this.client.channel(`schedule-page-${revision}`);this.channel=channel;
     const current=()=>revision===this.revision&&this.channel===channel;
-    for(const table of unique)channel.on('postgres_changes',{event:'*',schema:'public',table},(value:any)=>{if(current())this.payload(table,value);});
+    for(const table of unique)channel.on('postgres_changes',{event:table==='users'?'UPDATE':'*',schema:'public',table,...(filters[table]?{filter:filters[table]}:{})},(value:any)=>{if(current())this.payload(table,value);});
     channel.subscribe((status:RealtimeStatus)=>{
      if(!current())return;
      if(status==='SUBSCRIBED'){

@@ -1,0 +1,5 @@
+import React from 'react';
+import type {Shift} from '../../types';
+export default function ShiftChangeReview({shift,name,warnings,onConfirm,onCancel,saving=false}:{shift:Shift;name:string;warnings:string[];onConfirm:()=>void;onCancel:()=>void;saving?:boolean}){
+ return <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/40 p-4"><section role="dialog" aria-modal="true" aria-label="班表儲存前確認" className="w-full max-w-lg rounded-2xl bg-white p-5 shadow-xl space-y-4"><h3 className="font-bold text-lg">班表儲存前確認</h3><p className="text-sm">{shift.date}・{name}<br/>崗位：{shift.station}<br/>任務：{shift.specialRoles.join('、')||'無特殊任務'}</p><ul className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900 space-y-2">{warnings.map(warning=><li key={warning}>{warning}</li>)}</ul><p className="text-xs text-slate-500">確認前不會儲存；取消可回到班表調整。</p><div className="flex gap-3"><button type="button" disabled={saving} onClick={onCancel} className="rounded-lg border px-4 py-2">返回調整</button><button type="button" disabled={saving} onClick={onConfirm} className="rounded-lg bg-teal-700 px-4 py-2 text-white">{saving?'儲存中…':'確認安排並儲存'}</button></div></section></div>;
+}

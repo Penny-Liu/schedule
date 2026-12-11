@@ -44,4 +44,13 @@ describe('scoped realtime channel lifecycle',()=>{
   const second=f.stream.setScope('actor',['gene_appointments']);await vi.advanceTimersByTimeAsync(100);await Promise.all([first,second]);
   expect(f.client.removeChannel).toHaveBeenCalledTimes(1);expect(f.channels.at(-1).events.has('gene_appointments')).toBe(true);await f.stream.stop();
  });
+ it('filters account changes to the signed-in row and keeps the filter when reconnecting',async()=>{
+  const f=fixture();await f.stream.setScope('a',['users','shifts'],{users:'id=eq.a'});
+  const configs=f.channels[0].on.mock.calls.map((call:any[])=>call[1]);
+  expect(configs.find((c:any)=>c.table==='users')).toMatchObject({filter:'id=eq.a',event:'UPDATE'});
+  expect(configs.find((c:any)=>c.table==='shifts').filter).toBeUndefined();
+  await f.stream.setScope('b',['users'],{users:'id=eq.b'});
+  expect(f.channels[1].on.mock.calls[0][1].filter).toBe('id=eq.b');await f.stream.stop();
+ });
+
 });
