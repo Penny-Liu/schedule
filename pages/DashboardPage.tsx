@@ -1,3 +1,4 @@
+import ShiftConflictDialog from "../components/dashboard/ShiftConflictDialog";
 import ShiftChangeReview from "../components/dashboard/ShiftChangeReview";
 import {reviewRadiographerShift} from "../services/shiftChangeReview";
 import { canViewUltrasoundOrders } from "../services/ultrasoundOrderVisibility";
@@ -450,6 +451,7 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
     name: string;
     date: string;
     currentTime: string;
+    revision?: string;
   } | null>(null);
   const [radiographerTimeInput, setRadiographerTimeInput] = useState("");
   const [isSavingRadiographerTime, setIsSavingRadiographerTime] =
@@ -465,6 +467,8 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
   const [isSpecialRoleModalOpen, setIsSpecialRoleModalOpen] = useState(false);
 
   // Toast Notification State
+  const [shiftConflict,setShiftConflict]=useState('');
+  const [reloadingShiftConflict,setReloadingShiftConflict]=useState(false);
   const [toast, setToast] = useState<{
     message: string;
     type: "success" | "error";
@@ -474,6 +478,7 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
     message: string,
     type: "success" | "error" = "success",
   ) => {
+    if(type==='error'&&(message.includes('班表已被其他人更新')||message.includes('未覆寫'))){setPendingShiftReview(null);setShiftConflict(message);return;}
     setToast({ message, type });
     setTimeout(() => setToast(null), 3000); // Auto-dismiss after 3s
   };
@@ -965,36 +970,16 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
         activeRadIds.has(s.userId),
       );
 
-      const promises = shiftsToUpdate
-        .map((s) => {
-          const newStation =
-            clearType === "station" ? StationDefault.UNASSIGNED : s.station;
-          const newRoles = clearType === "role" ? [] : s.specialRoles || [];
-
-          if (
-            s.station === newStation &&
-            JSON.stringify(s.specialRoles || []) === JSON.stringify(newRoles)
-          )
-            return null;
-
-          return db.upsertShift({
-            ...s,
-            station: newStation,
-            specialRoles: newRoles,
-          });
-        })
-        .filter((p) => p !== null);
-
-      if (promises.length > 0) {
-        await Promise.all(promises);
-        setShifts([...db.getShifts("", "")]);
-        showToast(`已成功清除 ${promises.length} 筆${typeName}！`, "success");
+      const updates=shiftsToUpdate.filter(s=>clearType==='station'?s.station!==StationDefault.UNASSIGNED:(s.specialRoles||[]).length>0).map(s=>({...s,station:clearType==='station'?StationDefault.UNASSIGNED:s.station,specialRoles:clearType==='role'?[]:s.specialRoles||[]}));
+      if(updates.length){
+        const result=await db.upsertShifts(updates);if(result.error)throw result.error;
+        setShifts([...db.getShifts('','')]);showToast(`已成功清除 ${updates.length} 筆${typeName}！`,'success');
       } else {
         showToast("沒有需要清除的資料", "success");
       }
     } catch (err) {
       console.error(err);
-      showToast("清除失敗", "error");
+      showToast(err instanceof Error?err.message:"清除失敗", "error");
     } finally {
       setIsProcessing(false);
     }
@@ -2515,6 +2500,7 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
 
     const newShift: Shift = {
       id: realId,
+      revision: existingShift?.revision,
       userId,
       date: dateStr,
       station,
@@ -2578,7 +2564,7 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
 
     setIsSavingRadiographerTime(true);
     try {
-      const { error } = await db.upsertShift({ ...existingShift, workTime });
+      const { error } = await db.upsertShift({ ...existingShift, revision:editingRadiographerTime.revision, workTime });
       if (error) {
         showToast(`上班時間儲存失敗：${error.message}`, "error");
         return;
@@ -3571,6 +3557,7 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
 
       {/* --- Optimized A4 Landscape Print Container --- */}
       {/* Width set to 1600px to allow larger text size relative to A4 page when scaled down */}
+      {shiftConflict&&<ShiftConflictDialog message={shiftConflict} loading={reloadingShiftConflict} onClose={()=>setShiftConflict('')} onReload={()=>{setReloadingShiftConflict(true);void db.requestPageRecovery('manual').then(()=>{if(db.getPageRecoveryStatus().error)throw new Error(db.getPageRecoveryStatus().error);setShiftConflict('');setEditingRadiographerTime(null);}).catch(error=>setShiftConflict(shiftConflict+'\n重新讀取失敗：'+error.message)).finally(()=>setReloadingShiftConflict(false));}}/>}
       {pendingShiftReview&&<ShiftChangeReview saving={savingReviewedShift} shift={pendingShiftReview.shift} name={db.getUsers().find(u=>u.id===pendingShiftReview.shift.userId)?.name||'同仁'} warnings={pendingShiftReview.warnings} onConfirm={()=>void confirmReviewedShift()} onCancel={()=>{if(!savingReviewedShift)setPendingShiftReview(null);}}/>}
       <div
         id="print-container"
@@ -4718,6 +4705,7 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
                                             name: person.name,
                                             date: dateStr,
                                             currentTime: person.workTime || "",
+                                                revision: shifts.find(s=>s.userId===person.id&&s.date===dateStr)?.revision,
                                           });
                                           setRadiographerTimeInput(
                                             person.workTime || "",
@@ -4940,6 +4928,7 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
                                                 name: u.name,
                                                 date: dateStr,
                                                 currentTime: u.workTime || "",
+                                                revision: shifts.find(s=>s.userId===u.id&&s.date===dateStr)?.revision,
                                               });
                                               setRadiographerTimeInput(
                                                 u.workTime || "",
@@ -4959,6 +4948,7 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
                                                 name: u.name,
                                                 date: dateStr,
                                                 currentTime: "",
+                                                revision: shifts.find(s=>s.userId===u.id&&s.date===dateStr)?.revision,
                                               });
                                               setRadiographerTimeInput("");
                                             }}

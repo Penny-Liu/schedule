@@ -273,6 +273,7 @@ const LeavePage: React.FC<LeavePageProps> = ({ currentUser }) => {
   const users = db.getUsers();
 
   const [reviewRevision,setReviewRevision]=useState(0);
+  const reviewedShiftVersions=React.useMemo(()=>db.getShifts('','').map(({userId,date,revision})=>({userId,date,revision})),[reviewRevision]);
   useEffect(()=>db.subscribe(()=>{setLeaves(db.getLeaves());setReviewRevision(n=>n+1);}),[]);
 
   // Form State
@@ -836,6 +837,7 @@ const LeavePage: React.FC<LeavePageProps> = ({ currentUser }) => {
   };
 
   const handleStatusChange = async (id: string, status: LeaveStatus) => {
+    const reviewedLeave=leaves.find(leave=>leave.id===id);
     // Validation for Approval: Check if user has tasks/roles
     if (status === LeaveStatus.APPROVED) {
       const leave = leaves.find((l) => l.id === id);
@@ -990,7 +992,7 @@ const LeavePage: React.FC<LeavePageProps> = ({ currentUser }) => {
     }
 
     try {
-      await db.updateLeaveStatus(id, status, currentUser.id);
+      await db.updateLeaveStatus(id, status, currentUser.id,{revision:reviewedLeave?.revision,shifts:reviewedShiftVersions});
       setLeaves([...db.getLeaves()]);
 
       if (status === LeaveStatus.APPROVED) {

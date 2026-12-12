@@ -1,3 +1,4 @@
+import {shiftWriteChange,leaveShiftVersions,decodeShift,shiftWriteError,mergeCommittedShifts,shiftKey,validateShiftReceipt,type ShiftChange} from "./versionedShiftWrites";
 import {validateRadiographerShiftBatch} from "./shiftChangeReview";
 import {ScopedRealtime} from "./scopedRealtime";
 import {pageRealtimeTables} from "./realtimeScope";
@@ -5,11 +6,6 @@ import {dataUserKey,landingPage,pageDataPlan,pageDateWindow,workloadMonthFilter,
 import {withHMRequiredTasks} from "./healthMgmtTasks";
 import { mergeStatisticsRanges, missingStatisticsRanges, type StatisticsRange } from "./statisticsCoverage";
 import { validatePreLeavePriority } from "./preLeavePriority";
-import {
-  buildDutyTaskExchangeUpdates,
-  canReceiveDutyRole,
-  type DutyTaskExchangeInput,
-} from "./dutyTaskExchange";
 import {
   User,
   Shift,
@@ -60,7 +56,6 @@ import {
   getGroupDRestIndexForDate,
   shouldUseGroupDRotationOverShift,
 } from "./groupDRotation";
-import { buildSwapLeaveShiftUpdates } from "./leaveShiftUpdates";
 
 const SCHEDULE_STORAGE_KEY = "radiology_schedule_data";
 const MEETING_ROOM_FULL_ACCESS = [
@@ -795,6 +790,7 @@ class Store {
   private dataLoadQueue:Promise<void>=Promise.resolve();
 
   private resetModuleData(){
+    this.shiftMutationSequences.clear();this.deletedShiftIds.clear();
     this.pageReadEpoch++;
     void this.realtime.stop();this.realtimeTables=[];this.bufferedChanges=[];this.visiblePeriods.clear();this.visibleStatistics.clear();
     if(this.recoveryTimer)clearTimeout(this.recoveryTimer);this.recoveryTimer=undefined;this.recoveryResolve?.();this.recoveryResolve=undefined;this.recoveryPromise=null;
@@ -1311,6 +1307,10 @@ class Store {
     const { eventType, new: newRecord, old: oldRecord } = payload;
     const record = { ...newRecord };
     if (record.id) this.mapFromDbFields(record);
+    if(eventType==='DELETE'&&oldRecord.id)this.deletedShiftIds.add(oldRecord.id);
+    else if(record.id)this.deletedShiftIds.delete(record.id);
+    const touched=eventType==='DELETE'?this.shifts.find(s=>s.id===oldRecord.id):record;
+    if(touched?.userId&&touched?.date)this.shiftMutationSequences.set(shiftKey(touched),(this.shiftMutationSequences.get(shiftKey(touched))||0)+1);
 
     if (eventType === "INSERT" || eventType === "UPDATE") {
       const index = this.shifts.findIndex((s) => s.id === record.id);
@@ -2645,133 +2645,42 @@ class Store {
     return this.shifts.find((s) => s.userId === userId && s.date === date);
   }
 
-  async upsertShift(shift: Shift) {
-    const validation=validateRadiographerShiftBatch([shift]);
-    if(validation)return {error:new Error(validation)};
-    if (shift.station === "休假" || shift.station === "OFF" || shift.station === "SYSTEM_OFF") {
-      shift.specialRoles = [];
-      shift.supportLocation = undefined;
-      shift.workTime = "";
-    }
-
-    // 1. Update Local State: Optimistic Update
-    const otherIndices: number[] = [];
-    let foundIndex = -1;
-
-    // Clean local state first
-    for (let i = 0; i < this.shifts.length; i++) {
-      const s = this.shifts[i];
-      if (s.userId === shift.userId && s.date === shift.date) {
-        if (foundIndex === -1) {
-          foundIndex = i;
-        } else {
-          otherIndices.push(i);
-        }
-      }
-    }
-    for (let i = otherIndices.length - 1; i >= 0; i--) {
-      this.shifts.splice(otherIndices[i], 1);
-    }
-
-    // 保存舊的 shift 數據，用於記錄操作日誌
-    const oldShift = foundIndex >= 0 ? { ...this.shifts[foundIndex] } : null;
-
-    if (foundIndex >= 0) {
-      this.shifts[foundIndex] = shift;
-    } else {
-      this.shifts.push(shift);
-    }
-
-    this.notifyListeners(); // Notify immediately for UI responsiveness
-
-    // 2. Remote Sync: Safer 'Update or Insert' Strategy
-    try {
-      // A. Check for existing record(s)
-      const { data: existing, error: fetchError } = await supabase
-        .from("shifts")
-        .select("id")
-        .eq("userId", shift.userId)
-        .eq("date", shift.date);
-
-      if (fetchError) throw fetchError;
-
-      let targetId: string | null = null;
-
-      if (existing && existing.length > 0) {
-        // Case: Exists -> Update
-        // Use the first ID found
-        targetId = existing[0].id;
-
-        // Cleanup: If multiple records exist (duplicates), delete the extras
-        if (existing.length > 1) {
-          // console.warn('Cleaning up duplicate shifts on save:', existing.length);
-          const idsToDelete = existing.slice(1).map((e) => e.id);
-          await supabase.from("shifts").delete().in("id", idsToDelete);
-        }
-
-        // Perform Update
-        // Important: Ensure we don't accidentally change the ID
-        const dbUpdate = { ...shift, id: targetId } as any;
-        if (dbUpdate.learningStation !== undefined) {
-          dbUpdate.learning_station = dbUpdate.learningStation === "" ? null : dbUpdate.learningStation;
-          delete dbUpdate.learningStation;
-        }
-        if (dbUpdate.learningTeacherId !== undefined) {
-          dbUpdate.learning_teacher_id = dbUpdate.learningTeacherId === "" ? null : dbUpdate.learningTeacherId;
-          delete dbUpdate.learningTeacherId;
-        }
-        if (dbUpdate.workTime !== undefined) {
-          dbUpdate.work_time = dbUpdate.workTime || null;
-          delete dbUpdate.workTime;
-        }
-
-        const { error: updateError } = await supabase
-          .from("shifts")
-          .update(dbUpdate)
-          .eq("id", targetId);
-
-        if (updateError) throw updateError;
-      } else {
-        // Case: New -> Insert
-        // Generate a proper UUID for the DB
-        const newId = generateUUID();
-        targetId = newId;
-
-        const dbInsert = { ...shift, id: newId } as any;
-        if (dbInsert.learningStation !== undefined) {
-          dbInsert.learning_station = dbInsert.learningStation === "" ? null : dbInsert.learningStation;
-          delete dbInsert.learningStation;
-        }
-        if (dbInsert.learningTeacherId !== undefined) {
-          dbInsert.learning_teacher_id = dbInsert.learningTeacherId === "" ? null : dbInsert.learningTeacherId;
-          delete dbInsert.learningTeacherId;
-        }
-        if (dbInsert.workTime !== undefined) {
-          dbInsert.work_time = dbInsert.workTime || null;
-          delete dbInsert.workTime;
-        }
-
-        const { error: insertError } = await supabase
-          .from("shifts")
-          .insert(dbInsert);
-
-        if (insertError) throw insertError;
-      }
-
-      // 3. Sync Local ID to match DB ID
-      // This is crucial so future updates target the correct DB record
-      const finalIndex = this.shifts.findIndex(
-        (s) => s.userId === shift.userId && s.date === shift.date,
-      );
-      if (finalIndex >= 0 && targetId) {
-        this.shifts[finalIndex].id = targetId;
-      }
-    } catch (err: any) {
-      console.error("Persistence failed:", err);
-      // Ideally we should rollback local state or show an error
-      return { error: err };
-    }
-
+  private pendingShiftWrites=new Set<string>();
+  private shiftMutationSequences=new Map<string,number>();
+  private deletedShiftIds=new Set<string>();
+  private captureShiftMutations(changes:ShiftChange[]){return new Map(changes.map(c=>[shiftKey(c),this.shiftMutationSequences.get(shiftKey(c))||0]));}
+  private publishCommittedShifts(changes:ShiftChange[],data:any,seen:Map<string,number>){
+    const decoded:Shift[]=data.rows.map(decodeShift);
+    const eligible=changes.filter(c=>{
+      const key=shiftKey(c),saved=decoded.find(s=>shiftKey(s)===key),now=this.getShift(c.userId,c.date);
+      if(saved&&this.deletedShiftIds.has(saved.id))return false;
+      return (this.shiftMutationSequences.get(key)||0)===seen.get(key)||!!saved&&now?.revision===saved.revision;
+    });
+    this.shifts=mergeCommittedShifts(this.shifts,eligible,decoded,data.deleted);
+    eligible.forEach(c=>{const key=shiftKey(c);this.shiftMutationSequences.set(key,(this.shiftMutationSequences.get(key)||0)+1);});
+  }
+  private async commitShiftChanges(changes:ShiftChange[],attempts:Shift[]=[]){
+    const identity=dataUserKey(this.currentUser),epoch=this.pageReadEpoch;
+    const seen=this.captureShiftMutations(changes);
+    const keys=changes.map(change=>identity+shiftKey(change));
+    if(keys.some(key=>this.pendingShiftWrites.has(key)))return {error:new Error('這筆班表正在儲存，請稍候。')};
+    keys.forEach(key=>this.pendingShiftWrites.add(key));
+    try{
+      const {data,error}=await supabase.rpc('save_radiographer_shift_changes',{p_changes:changes});
+      if(error)throw error;
+      if(!validateShiftReceipt(changes,data))throw new Error('未取得完整儲存確認，請重新核對班表。');
+      if(identity!==dataUserKey(this.currentUser)||epoch!==this.pageReadEpoch)throw new Error('畫面或登入已變更，已停止套用舊回應，請重新讀取。');
+      this.publishCommittedShifts(changes,data,seen);
+      this.notifyListeners();return {error:null};
+    }catch(error){const failure=shiftWriteError(error,attempts);const person=this.users.find(u=>u.id===(failure as any).userId);if(person)failure.message=person.name+'\n'+failure.message;return {error:failure};}
+    finally{keys.forEach(key=>this.pendingShiftWrites.delete(key));}
+  }
+  async upsertShift(shift:Shift){
+    if(['休假','OFF','SYSTEM_OFF'].includes(shift.station))shift={...shift,specialRoles:[],workTime:undefined,supportLocation:undefined};
+    const validation=validateRadiographerShiftBatch([shift]);if(validation)return {error:new Error(validation)};
+    const oldShift=this.getShift(shift.userId,shift.date);
+    let change:ShiftChange;try{change=shiftWriteChange(shift,oldShift);}catch(error){return {error:shiftWriteError(error)};}
+    const result=await this.commitShiftChanges([change],[shift]);if(result.error)return result;
     // 記錄操作日誌
     const user = this.users.find((u) => u.id === shift.userId);
 
@@ -2822,33 +2731,12 @@ class Store {
     return { error: null };
   }
 
-  async deleteShift(userId: string, date: string) {
-    // 1. Local Update: Remove from local array
-    this.shifts = this.shifts.filter(
-      (s) => !(s.userId === userId && s.date === date),
-    );
-    this.notifyListeners();
-
-    // 2. Remote Update: Delete from DB
-    try {
-      const { error } = await supabase
-        .from("shifts")
-        .delete()
-        .eq("userId", userId)
-        .eq("date", date);
-
-      if (error) throw error;
-    } catch (err) {
-      console.error("Failed to delete shift:", err);
-    }
-
-    const user = this.users.find((u) => u.id === userId);
-    this.logOperation("delete", "radiographer", {
-      date,
-      personId: userId,
-      personName: user?.name || userId,
-      note: "刪除放射師排班",
-    });
+  async deleteShift(userId:string,date:string){
+    const existing=this.getShift(userId,date);
+    if(!existing?.revision)throw new Error('缺少班表版本，請重新讀取後再刪除。');
+    const result=await this.commitShiftChanges([{userId,date,expected_revision:existing.revision,delete:true}]);
+    if(result.error)throw result.error;
+    this.logOperation('delete','radiographer',{date,personId:userId,note:'刪除放射師排班'});
   }
 
   // --- Health Mgmt Shift Operations ---
@@ -3050,310 +2938,28 @@ class Store {
     this.notifyListeners();
   }
 
-  async updateLeaveStatus(id: string, status: LeaveStatus, approverId: string) {
-    const leaveIndex = this.leaves.findIndex((l) => l.id === id);
-    if (leaveIndex === -1) return;
-
-    const leave = this.leaves[leaveIndex];
-    const processedAt = new Date().toISOString();
-    const updatedLeave = { ...leave, status, approverId, processedAt };
-
-    if (
-      status === LeaveStatus.APPROVED &&
-      leave.type === LeaveType.DUTY_EXCHANGE
-    ) {
-      await this.approveDutyTaskExchange(updatedLeave);
-      this.leaves[leaveIndex] = updatedLeave;
-      this.notifyListeners();
-      return;
+  async updateLeaveStatus(id:string,status:LeaveStatus,approverId:string,reviewed?:{revision?:string;shifts:Pick<Shift,'userId'|'date'|'revision'>[]}){
+    const leave=this.leaves.find(l=>l.id===id);
+    if(!leave?.revision)throw new Error('缺少申請版本，請重新讀取後再核准。');
+    if(reviewed&&reviewed.revision!==leave.revision)throw new Error('申請已被其他人更新，未覆寫，請重新讀取後確認。');
+    const identity=dataUserKey(this.currentUser),epoch=this.pageReadEpoch;
+    if(status===LeaveStatus.APPROVED){
+      const changes=leaveShiftVersions(leave,reviewed?.shifts||this.shifts),seen=this.captureShiftMutations(changes);
+      const {data,error}=await supabase.rpc('approve_radiographer_leave_atomic',{p_leave_id:id,p_expected_revision:leave.revision,p_expected_shifts:changes});
+      if(error)throw shiftWriteError(error);
+      if(data?.leave?.id!==id||data.leave.status!==LeaveStatus.APPROVED||!data.leave.revision||!validateShiftReceipt(changes,data))throw new Error('未取得完整核准確認，請重新核對。');
+      if(identity!==dataUserKey(this.currentUser)||epoch!==this.pageReadEpoch)throw new Error('登入或畫面已變更，請重新讀取核准結果。');
+      this.publishCommittedShifts(changes,data,seen);
+      const mapped={...data.leave};this.mapFromDbFields(mapped);
+      this.leaves=this.leaves.map(l=>l.id===id&&(l.revision===leave.revision||l.revision===mapped.revision)?mapped:l);
+      this.logOperation('update','radiographer',{leaveId:id,operation:'請假整筆核准',leaveType:leave.type,startDate:leave.startDate,endDate:leave.endDate,note:'班表與申請狀態已於同一筆交易儲存'});
+    }else{
+      const {data,error}=await supabase.from('leaves').update({status,approverId,processedAt:new Date().toISOString()}).eq('id',id).eq('revision',leave.revision).eq('status',LeaveStatus.PENDING).select().single();
+      if(error||!data)throw shiftWriteError(error?.code==='PGRST116'?{code:'40001',message:'申請已被處理或變更，未覆寫，請重新讀取。'}:error||{code:'40001',message:'申請已被處理，請重新讀取。'});
+      if(identity!==dataUserKey(this.currentUser)||epoch!==this.pageReadEpoch)throw new Error('登入或畫面已變更，請重新讀取處理結果。');
+      const mapped={...data};this.mapFromDbFields(mapped);this.leaves=this.leaves.map(l=>l.id===id&&(l.revision===leave.revision||l.revision===mapped.revision)?mapped:l);
     }
-
-    // Apply every schedule update before marking the request approved. This
-    // prevents a request from appearing completed when only part of its swap
-    // was persisted.
-    if (status === LeaveStatus.APPROVED) {
-      await this.applyLeaveToShifts(updatedLeave);
-    }
-
-    const { error } = await supabase
-      .from("leaves")
-      .update({ status, approverId, processedAt })
-      .eq("id", id);
-    if (error) throw error;
-
-    this.leaves[leaveIndex] = updatedLeave;
     this.notifyListeners();
-  }
-
-  private async approveDutyTaskExchange(leave: LeaveRequest) {
-    const requestor = this.users.find((user) => user.id === leave.userId);
-    const target = leave.targetUserId
-      ? this.users.find((user) => user.id === leave.targetUserId)
-      : undefined;
-    if (!requestor || !target || !leave.returnDate) {
-      throw new Error("任務互換資料不完整，請重新整理後確認申請內容。");
-    }
-
-    const shifts = this.getShifts(
-      [leave.startDate, leave.returnDate].sort()[0],
-      [leave.startDate, leave.returnDate].sort()[1],
-    );
-    const exchangeInput: DutyTaskExchangeInput = {
-      requestor,
-      target,
-      startDate: leave.startDate,
-      returnDate: leave.returnDate,
-      roleToSwap: leave.roleToSwap || "",
-      targetRoleToSwap: leave.targetRoleToSwap || "",
-      requestorAtStart: shifts.find(
-        (shift) => shift.userId === requestor.id && shift.date === leave.startDate,
-      ),
-      targetAtStart: shifts.find(
-        (shift) => shift.userId === target.id && shift.date === leave.startDate,
-      ),
-      requestorAtReturn: shifts.find(
-        (shift) => shift.userId === requestor.id && shift.date === leave.returnDate,
-      ),
-      targetAtReturn: shifts.find(
-        (shift) => shift.userId === target.id && shift.date === leave.returnDate,
-      ),
-    };
-    const updates = buildDutyTaskExchangeUpdates(exchangeInput);
-
-    const { error } = await supabase.rpc("approve_radiographer_duty_exchange", {
-      p_leave_id: leave.id,
-    });
-    if (error) {
-      if (error.code === "PGRST202" || error.code === "42883") {
-        throw new Error(
-          `任務互換核准 RPC 失敗（${error.code}）：${error.message}`,
-        );
-      }
-      throw error;
-    }
-
-    const updatesByShift = new Map(
-      updates.map((shift) => [`${shift.userId}-${shift.date}`, shift]),
-    );
-    this.shifts = this.shifts.map(
-      (shift) => updatesByShift.get(`${shift.userId}-${shift.date}`) || shift,
-    );
-    this.logOperation("update", "radiographer", {
-      operation: "特殊任務互換核准",
-      leaveId: leave.id,
-      requestorId: leave.userId,
-      targetId: leave.targetUserId,
-      startDate: leave.startDate,
-      returnDate: leave.returnDate,
-      note: `任務互換核准：${requestor.name} 與 ${target.name} 交換 ${leave.startDate} 的「${leave.roleToSwap}」及 ${leave.returnDate} 的「${leave.targetRoleToSwap}」`,
-    });
-  }
-
-  // Helper to apply approved leave to shifts
-  private async applyLeaveToShifts(leave: LeaveRequest) {
-    const requestorUser = this.users.find((u) => u.id === leave.userId);
-    const targetUser = leave.targetUserId
-      ? this.users.find((u) => u.id === leave.targetUserId)
-      : null;
-
-    // 記錄請假核准造成的系統調整
-    let operationDesc = "";
-    switch (leave.type) {
-      case LeaveType.PRE_SCHEDULED:
-      case LeaveType.LONG_LEAVE:
-        operationDesc = "預排假/長假核准";
-        break;
-      case LeaveType.CANCEL_LEAVE:
-        operationDesc = "取消假單";
-        break;
-      case LeaveType.ASK_LEAVE:
-        operationDesc = "代班申請核准";
-        break;
-      case LeaveType.SWAP_SHIFT:
-        operationDesc = "換班申請核准";
-        break;
-      case LeaveType.DUTY_SWAP:
-        operationDesc = "任務轉交核准";
-        break;
-      default:
-        operationDesc = "請假核准";
-    }
-
-    this.logOperation("update", "radiographer", {
-      operation: operationDesc,
-      leaveId: leave.id,
-      leaveType: leave.type,
-      requestorId: leave.userId,
-      requestorName: requestorUser?.name || leave.userId,
-      targetId: leave.targetUserId,
-      targetName: targetUser?.name,
-      startDate: leave.startDate,
-      endDate: leave.endDate,
-      returnDate: leave.returnDate,
-      note: `${operationDesc}：${requestorUser?.name || leave.userId} ${leave.startDate} 至 ${leave.endDate}${leave.returnDate ? ` (歸還日期: ${leave.returnDate})` : ""}${targetUser ? `，涉及 ${targetUser.name}` : ""}`,
-    });
-
-    const startDate = new Date(leave.startDate);
-    const endDate = new Date(leave.endDate);
-
-    const persistLeaveShift = async (candidate: Shift) => {
-      const existing = this.shifts.find(
-        (shift) =>
-          shift.userId === candidate.userId && shift.date === candidate.date,
-      );
-      const shiftToPersist =
-        candidate.station === StationDefault.UNASSIGNED &&
-        existing &&
-        existing.station !== SYSTEM_OFF
-          ? { ...existing, isAutoGenerated: false }
-          : candidate;
-      const { error } = await this.upsertShift(shiftToPersist);
-      if (error) throw error;
-    };
-
-    if (leave.type === LeaveType.SWAP_SHIFT) {
-      const swapUpdates = buildSwapLeaveShiftUpdates(leave);
-      if (swapUpdates.length !== 4) {
-        throw new Error("換假資料不完整，未更新排班");
-      }
-      for (const shift of swapUpdates) {
-        await persistLeaveShift(shift);
-      }
-      return;
-    }
-
-    for (
-      let d = new Date(startDate);
-      d <= endDate;
-      d.setDate(d.getDate() + 1)
-    ) {
-      const dateStr = toLocalISOString(d);
-
-      if (
-        leave.type === LeaveType.PRE_SCHEDULED ||
-        leave.type === LeaveType.LONG_LEAVE
-      ) {
-        await persistLeaveShift({
-          id: `${leave.userId}-${dateStr}`,
-          userId: leave.userId,
-          date: dateStr,
-          station: SYSTEM_OFF,
-          specialRoles: [],
-          isAutoGenerated: false,
-          isRoleAutoGenerated: false,
-        });
-      } else if (leave.type === LeaveType.CANCEL_LEAVE) {
-        // User Request: Cancel Leave should set status to "Unassigned" (Working), NOT delete the record.
-        await persistLeaveShift({
-          id: `${leave.userId}-${dateStr}`,
-          userId: leave.userId,
-          date: dateStr,
-          station: StationDefault.UNASSIGNED,
-          specialRoles: [],
-          isAutoGenerated: false,
-        });
-      } else if (leave.type === LeaveType.ASK_LEAVE) {
-        // One-Way Substitution (Old Swap Shift Logic)
-        // Requestor (Work) -> OFF
-        await persistLeaveShift({
-          id: `${leave.userId}-${dateStr}`,
-          userId: leave.userId,
-          date: dateStr,
-          station: SYSTEM_OFF,
-          specialRoles: [],
-          isAutoGenerated: false,
-        });
-        if (leave.targetUserId) {
-          // Target (Off) -> Work (Unassigned or Take Spot)
-          await persistLeaveShift({
-            id: `${leave.targetUserId}-${dateStr}`,
-            userId: leave.targetUserId,
-            date: dateStr,
-            station: StationDefault.UNASSIGNED,
-            specialRoles: [],
-            isAutoGenerated: false,
-          });
-        }
-      } else if (leave.type === LeaveType.DUTY_SWAP) {
-        // Logic for Duty Swap
-        // 1. Fetch FRESH data for both users to ensure we don't overwrite recent changes
-        let requestorShift = this.shifts.find(
-          (s) => s.userId === leave.userId && s.date === dateStr,
-        );
-        let targetShift = this.shifts.find(
-          (s) => s.userId === leave.targetUserId && s.date === dateStr,
-        );
-
-        // We rely on local state since applyLeaveToShifts runs after initializeData
-        // and local updates keep it fresh. Removing the per-date DB fetch to improve performance.
-
-        if (requestorShift && leave.targetUserId) {
-          const rolesToSwap = requestorShift.specialRoles.filter((r) =>
-            leave.roleToSwap
-              ? r === leave.roleToSwap
-              : Object.values(SPECIAL_ROLES).includes(r),
-          );
-
-          if (!targetShift || rolesToSwap.length === 0 ||
-              !rolesToSwap.every(role => targetUser?.capabilities?.includes(role))) {
-            throw new Error("任務或接班資格已變更，請重新確認。");
-          }
-          let checkedTarget = targetShift;
-          for (const role of rolesToSwap) {
-            if (!canReceiveDutyRole(checkedTarget, role)) {
-              throw new Error("任務轉交後不可重複任務或同時兼任輔班及晚班。");
-            }
-            checkedTarget = {...checkedTarget, specialRoles: [...checkedTarget.specialRoles, role]};
-          }
-
-          // A. Remove role from Requestor (Preserve other roles/station)
-          const newRequestorRoles = requestorShift.specialRoles.filter(
-            (r) => !rolesToSwap.includes(r),
-          );
-          await persistLeaveShift({
-            ...requestorShift,
-            specialRoles: newRequestorRoles,
-            isAutoGenerated: false,
-          });
-
-          // B. Add role to Target (Preserve target's station/schedule!)
-          const newTargetShift = targetShift
-            ? { ...targetShift }
-            : {
-                id: `${leave.targetUserId}-${dateStr}`,
-                userId: leave.targetUserId,
-                date: dateStr,
-                station: StationDefault.UNASSIGNED,
-                specialRoles: [],
-                isAutoGenerated: false,
-              };
-
-          newTargetShift.specialRoles = [
-            ...new Set([...newTargetShift.specialRoles, ...rolesToSwap]),
-          ];
-          // Ensure we don't accidentally mark as auto
-          newTargetShift.isAutoGenerated = false;
-
-          await persistLeaveShift(newTargetShift);
-
-          // 記錄任務調整操作日誌
-          const requestorUser = this.users.find((u) => u.id === leave.userId);
-          const transferTargetUser = this.users.find(
-            (u) => u.id === leave.targetUserId,
-          );
-          this.logOperation("update", "radiographer", {
-            date: dateStr,
-            operation: "任務轉交",
-            requestorId: leave.userId,
-            requestorName: requestorUser?.name || leave.userId,
-            targetId: leave.targetUserId,
-            targetName: transferTargetUser?.name || leave.targetUserId,
-            task: leave.roleToSwap || rolesToSwap.join(", "),
-            note: `任務轉交：${requestorUser?.name || leave.userId} 將 ${leave.roleToSwap || rolesToSwap.join(", ")} 任務轉給 ${transferTargetUser?.name || leave.targetUserId}`,
-          });
-        }
-      }
-    }
   }
 
   // Settings: Stations
@@ -3907,95 +3513,14 @@ class Store {
   }
 
   // Batch Upsert
-  async upsertShifts(shiftsToUpsert: Shift[]) {
-    const validation=validateRadiographerShiftBatch(shiftsToUpsert);
-    if(validation)return {error:new Error(validation)};
-    if (shiftsToUpsert.length === 0) return { error: null };
-
-    const previousShifts = new Map<string, Shift | undefined>();
-    shiftsToUpsert.forEach((shift) => {
-      const key = `${shift.userId}-${shift.date}`;
-      const previous = this.shifts.find(
-        (candidate) =>
-          candidate.userId === shift.userId && candidate.date === shift.date,
-      );
-      previousShifts.set(key, previous ? { ...previous } : undefined);
-    });
-
-    shiftsToUpsert.forEach(shift => {
-      if (shift.station === "休假" || shift.station === "OFF" || shift.station === "SYSTEM_OFF") {
-        shift.specialRoles = [];
-        shift.supportLocation = undefined;
-        shift.workTime = "";
-      }
-    });
-
-    // Update local state first
-    shiftsToUpsert.forEach((shift) => {
-      const index = this.shifts.findIndex(
-        (s) => s.userId === shift.userId && s.date === shift.date,
-      );
-      if (index >= 0) {
-        this.shifts[index] = shift;
-      } else {
-        this.shifts.push(shift);
-      }
-    });
-
-    // Remote batch update
-    const dbUpserts = shiftsToUpsert.map(shift => {
-      const dbShift = { ...shift } as any;
-      if (dbShift.learningStation !== undefined) {
-        dbShift.learning_station = dbShift.learningStation === "" ? null : dbShift.learningStation;
-        delete dbShift.learningStation;
-      }
-      if (dbShift.learningTeacherId !== undefined) {
-        dbShift.learning_teacher_id = dbShift.learningTeacherId === "" ? null : dbShift.learningTeacherId;
-        delete dbShift.learningTeacherId;
-      }
-      if (dbShift.workTime !== undefined) {
-        dbShift.work_time = dbShift.workTime || null;
-        delete dbShift.workTime;
-      }
-      return dbShift;
-    });
-    
-    const { error } = await supabase.from("shifts").upsert(dbUpserts);
-    if (error) {
-      console.error("Batch upsert error:", error);
-      shiftsToUpsert.forEach((shift) => {
-        const key = `${shift.userId}-${shift.date}`;
-        const previous = previousShifts.get(key);
-        const index = this.shifts.findIndex(
-          (candidate) =>
-            candidate.userId === shift.userId &&
-            candidate.date === shift.date,
-        );
-        if (previous && index >= 0) this.shifts[index] = previous;
-        else if (previous) this.shifts.push(previous);
-        else if (index >= 0) this.shifts.splice(index, 1);
-      });
-      this.notifyListeners();
-      return { error };
-    }
-
-    shiftsToUpsert.forEach((shift) => {
-      const previous = previousShifts.get(`${shift.userId}-${shift.date}`);
-      if ((previous?.workTime || "") === (shift.workTime || "")) return;
-      const user = this.users.find((candidate) => candidate.id === shift.userId);
-      this.logOperation("update", "radiographer", {
-        date: shift.date,
-        personId: shift.userId,
-        personName: user?.name || shift.userId,
-        oldValue: previous?.workTime || "未設定",
-        newValue: shift.workTime || "已清除",
-        note: shift.workTime
-          ? `批次設定上班時間 ${shift.workTime}`
-          : "批次清除上班時間",
-      });
-    });
-
-    return { error: null };
+  async upsertShifts(shiftsToUpsert:Shift[]){
+    const validation=validateRadiographerShiftBatch(shiftsToUpsert);if(validation)return {error:new Error(validation)};
+    if(!shiftsToUpsert.length)return {error:null};
+    let changes:ShiftChange[];
+    try{changes=shiftsToUpsert.map(shift=>shiftWriteChange(shift,this.getShift(shift.userId,shift.date)));}catch(error){return {error:shiftWriteError(error)};}
+    const result=await this.commitShiftChanges(changes,shiftsToUpsert);
+    if(!result.error)this.logOperation('update','radiographer',{operation:'班表批次儲存',affectedCount:shiftsToUpsert.length,note:'整批版本核對成功後儲存'});
+    return result;
   }
 
   // Daily Stats
@@ -4614,21 +4139,7 @@ class Store {
       return { error: null };
     }
 
-    try {
-      // 2. Perform Batch Upsert
-      // Supabase upsert automatically handles "Insert if new, Update if exists" based on Primary Key (id)
-      const { error: upsertError } = await supabase
-        .from("shifts")
-        .upsert(shiftsToCommit);
-
-      if (upsertError) throw upsertError;
-
-      console.log("[Sync] Commit successful (Safe Upsert).");
-      return { error: null };
-    } catch (error) {
-      console.error("[Sync] Commit failed:", error);
-      return { error };
-    }
+    return this.upsertShifts(shiftsToCommit);
   }
 
   // --- Auto Schedule Functions ---
@@ -5060,11 +4571,10 @@ class Store {
         (s) => s.date === dateStr && s.isAutoGenerated,
       );
       shiftsOfDay.forEach((s) => {
-        s.station = StationDefault.UNASSIGNED;
-        shiftsToClear.push(s);
+        shiftsToClear.push({...s,station:StationDefault.UNASSIGNED});
       });
     }
-    await this.upsertShifts(shiftsToClear);
+    {const result=await this.upsertShifts(shiftsToClear);if(result.error)throw result.error;}
 
     // Initialize Station Counts for Fairness
     const stationCounts: Record<string, Record<string, number>> = {};
@@ -5295,7 +4805,7 @@ class Store {
         }
       }
 
-      await this.upsertShifts(dailyBatch);
+      {const result=await this.upsertShifts(dailyBatch);if(result.error)throw result.error;}
     }
   }
 
@@ -5331,7 +4841,7 @@ class Store {
                 // If station is also unassigned, we might want to keep it as unassigned or delete? 
                 // Currently just clearing roles.
             }));
-            await this.upsertShifts(clearedShifts);
+            {const result=await this.upsertShifts(clearedShifts);if(result.error)throw result.error;}
         }
         */
 
@@ -5479,17 +4989,18 @@ class Store {
           ]);
           const newRoles = Array.from(uniqueRoles);
 
-          await this.upsertShift({
+          const saved=await this.upsertShift({
             ...winnerShift,
             specialRoles: newRoles,
             isRoleAutoGenerated: true,
           });
 
+          if(saved.error)throw saved.error;
           // Update Count
           roleCounts[winner.id][role]++;
         } else {
           // Create new shift if strictly needed (unlikely if we filtered by WORK/Schedule existence)
-          await this.upsertShift({
+          const saved=await this.upsertShift({
             id: `${winner.id}-${dateStr}`,
             userId: winner.id,
             date: dateStr,
@@ -5498,6 +5009,7 @@ class Store {
             isAutoGenerated: true, // It is auto-generated in general
             isRoleAutoGenerated: true, // Specific flag for Role
           });
+          if(saved.error)throw saved.error;
           roleCounts[winner.id][role]++;
         }
       }

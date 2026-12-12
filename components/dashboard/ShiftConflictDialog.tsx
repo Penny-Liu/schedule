@@ -1,0 +1,4 @@
+import React from 'react';
+export default function ShiftConflictDialog({message,loading,onReload,onClose}:{message:string;loading:boolean;onReload:()=>void;onClose:()=>void}){
+ return <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/40 p-4"><section role="dialog" aria-modal="true" aria-label="班表版本衝突" className="w-full max-w-lg rounded-2xl bg-white p-5 shadow-xl space-y-4"><h3 className="font-bold text-lg text-amber-900">班表已更新，這次未覆寫</h3><p className="whitespace-pre-line text-sm text-slate-700">{message}</p><p className="text-xs text-slate-500">請先讀取最新班表，再重新調整；不會自動用舊內容覆蓋。</p><div className="flex gap-3"><button disabled={loading} type="button" onClick={onClose} className="rounded-lg border px-4 py-2">先關閉</button><button disabled={loading} type="button" onClick={onReload} className="rounded-lg bg-teal-700 px-4 py-2 text-white">{loading?'核對中…':'重新讀取最新班表'}</button></div></section></div>;
+}
