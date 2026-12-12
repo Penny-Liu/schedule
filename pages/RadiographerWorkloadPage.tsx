@@ -1,3 +1,5 @@
+import WorkloadTraceDialog,{type WorkloadTraceTab} from "../components/workload/WorkloadTraceDialog";
+import {sumWorkloadUnits,workloadUnitBreakdown,type TeachingTrace,type WorkdayTrace} from "../services/workloadTrace";
 import {beginReportExport,reportReadLabel} from "../services/reportExportGuard";
 import GradeManagement from "../components/grades/GradeManagement";
 import { useRadiographerGradeLabels } from "../hooks/useRadiographerGradeLabels";
@@ -306,6 +308,7 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
 
   // LINE copy feedback
   const [lineCopied, setLineCopied] = useState(false);
+  const [traceSelection,setTraceSelection]=useState<{name:string;tab:WorkloadTraceTab;field?:string}|null>(null);
   const [lineExcludedNames, setLineExcludedNames] = useState<string[]>([]);
   const [hasInitializedLineExcluded, setHasInitializedLineExcluded] =
     useState(false);
@@ -447,22 +450,7 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
     "tsmcReport",
   ];
 
-  const computeUnits = (row: any, keys: WorkloadFieldKey[]) =>
-    keys.reduce((sum, field) => {
-      if (field === "floorControlOrders" || field === "floorControlPercentage")
-        return sum;
-      if (field === "floorControl") {
-        return sum + (row.floorControlScore || 0);
-      }
-
-      let weight = (weights as any)[field];
-      if (field.endsWith("Teaching") && weight === undefined) {
-        // 如果沒有獨立設定教學權重，則 fallback 到一般權重
-        weight = (weights as any)[field.replace("Teaching", "")] || 0;
-      }
-
-      return sum + ((row as any)[field] || 0) * (weight || 0);
-    }, 0);
+  const computeUnits = (row: any, keys: WorkloadFieldKey[]) => sumWorkloadUnits(row,keys,weights);
 
   const computeTotalUnits = (row: any) =>
     computeUnits(row, [...onsiteFieldKeys, ...remoteFieldKeys]);
@@ -629,6 +617,9 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
   const workloadData = useMemo(() => {
     // 1. 自動分配教學點數：根據學生的排班與老師的搭班情況，按比例把學生的業績分配給指導老師
     const teachingAllocations: Record<string, Record<string, number>> = {};
+    const teachingTrace:Record<string,TeachingTrace[]>={};
+    const traceShiftsByDay=new Map<string,typeof shifts>();
+    for(const shift of shifts){const key=JSON.stringify([shift.userId,shift.date]);const records=traceShiftsByDay.get(key);if(records)records.push(shift);else traceShiftsByDay.set(key,[shift]);}
     const learningDates: Record<string, Record<string, Set<string>>> = {};
     const teachingDates: Record<string, Record<string, Set<string>>> = {};
     const manuallyAllocatedStudentDays = new Set<string>();
@@ -722,6 +713,7 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
       teachingAllocations[teacher.id][teachingFieldKey] =
         (teachingAllocations[teacher.id][teachingFieldKey] || 0) +
         allocation.amount;
+      (teachingTrace[teacher.id] ||= []).push({date:allocation.date,student:student.name,field:allocation.workloadField,amount:allocation.amount,source:"人工分配"});
     });
 
     radiographers.forEach((student) => {
@@ -927,6 +919,7 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
                         teachingAllocations[t.id][teachingFieldKey] =
                           (teachingAllocations[t.id][teachingFieldKey] || 0) +
                           assignedVal;
+                        if(assignedVal>0)(teachingTrace[t.id] ||= []).push({date:shift.date,student:student.name,field,amount:assignedVal,source:"自動分攤"});
                       }
                     });
                   }
@@ -1178,19 +1171,27 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
       let validDays = 0;
       let workedDaysSoFar = 0;
 
+      const dayTrace:WorkdayTrace[]=[];
       userDates.forEach((date) => {
         // [Modification]: Exclude dates before hireDate
-        if (user.hireDate && date < user.hireDate) return;
+        const dailyShifts=traceShiftsByDay.get(JSON.stringify([user.id,date]))||[];
+        const detail={date,station:dailyShifts.map(s=>s.station).join('、'),roles:[...new Set(dailyShifts.flatMap(s=>s.specialRoles||[]))],included:false,throughCutoff:!estimationStartDate||date<=estimationStartDate,reason:''};
+        if (user.hireDate && date < user.hireDate){dayTrace.push({...detail,reason:'到職前，不計入'});return;}
         
         validDays++;
         if (db.getUserStatusOnDate(user.id, date) === "OFF") {
           offDays++;
+          dayTrace.push({...detail,reason:"出勤規則判定休假"});
         } else {
+          dayTrace.push({...detail,included:true,reason:dailyShifts.length?"出勤規則判定上班":"系統輪班規則判定上班（未填崗位）"});
           if (!estimationStartDate || date <= estimationStartDate) {
             workedDaysSoFar++;
           }
         }
       });
+      stats.calculationDays=dayTrace;
+      stats.calculationTeaching=(teachingTrace[user.id]||[]).slice().sort((a,b)=>a.date.localeCompare(b.date)||a.student.localeCompare(b.student));
+      stats.calculationFrom=userDates[0];stats.calculationTo=userDates.at(-1);
       stats.offDays = offDays;
       stats.workDays = validDays - offDays;
       stats.workedDaysSoFar = workedDaysSoFar;
@@ -3399,8 +3400,10 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
 
 
 
+  const traceRow=traceSelection?workloadData.find((row:any)=>row.name===traceSelection.name):undefined;
   return (
     <div className="h-full flex flex-col bg-slate-50 relative z-20">
+      {traceRow&&traceSelection&&<WorkloadTraceDialog key={traceSelection.name} tab={traceSelection.tab} field={traceSelection.field} onTab={tab=>setTraceSelection({...traceSelection,tab,field:undefined})} onClose={()=>setTraceSelection(null)} labels={Object.fromEntries(workloadFieldMeta.map(f=>[f.key,f.label]))} model={{name:traceRow.name,from:traceRow.calculationFrom,to:traceRow.calculationTo,days:traceRow.calculationDays||[],teaching:traceRow.calculationTeaching||[],units:workloadUnitBreakdown(traceRow,[...onsiteFieldKeys,...remoteFieldKeys],weights),teachingTotals:workloadFieldMeta.filter(f=>f.key.endsWith('Teaching')).map(f=>({field:f.key,amount:traceRow[f.key]||0})),workDays:traceRow.workDays,workedDaysSoFar:traceRow.workedDaysSoFar,cutoff:estimationStartDate,includeEstimation,estimated:(traceRow.estOnsiteUnits||0)+(traceRow.estRemoteUnits||0),ready:trialWorkloadReady&&reportRead.key===dailyWorkloadScopeKey,readAt:reportRead.checkedAt,singleDate:!!selectedDate}}/>}
       <div role={reportRead.error?'alert':'status'} className={`shrink-0 px-4 py-2 text-xs ${reportRead.error?'bg-red-50 text-red-700':'bg-slate-100 text-slate-600'}`}>
         統計期間：{generalDates[0]} ～ {generalDates.at(-1)}（含個人跨月週期與報告區間）｜{reportRead.error?`資料未完整：${reportRead.error}`:reportRead.key===dailyWorkloadScopeKey?reportReadLabel(reportRead.checkedAt):'資料讀取中，暫停匯出／複製'}
         <button type="button" className="ml-3 underline" onClick={()=>setRefreshCycleDailyDataTrigger(v=>v+1)}>重新核對</button>
@@ -4140,6 +4143,7 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
                         <td className="px-4 py-2.5 font-bold text-slate-800 sticky left-0 bg-white border-r border-slate-100 whitespace-nowrap">
                           <div className="flex items-center gap-2">
                             <span>{row.name}</span>
+                            {!isEditing&&<button type="button" onClick={()=>setTraceSelection({name:row.name,tab:'days'})} className="text-[10px] border border-slate-200 rounded px-1.5 py-0.5 text-slate-600 hover:bg-teal-50">計算來源</button>}
                             <button
                               onClick={() => setSelectedRadiographerForDetails(row.name)}
                               className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-bold rounded bg-teal-50 text-teal-600 border border-teal-200 hover:bg-teal-100 hover:text-teal-700 transition-colors"
@@ -4217,7 +4221,7 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
                                   </div>
                                 ) : (
                                   <div className="flex flex-row items-center justify-center gap-1">
-                                    <span>
+                                    <span role={field.key==='workDays'?'button':undefined} tabIndex={field.key==='workDays'?0:undefined} aria-label={field.key==='workDays'?`${row.name}上班天數計算明細`:undefined} onClick={()=>{if(field.key==='workDays')setTraceSelection({name:row.name,tab:'days'});}} onKeyDown={event=>{if(field.key==='workDays'&&(event.key==='Enter'||event.key===' ')){event.preventDefault();setTraceSelection({name:row.name,tab:'days'});}}} className={field.key==='workDays'?'cursor-pointer underline decoration-dotted underline-offset-4':''}>
                                       {field.key === "usThy"
                                         ? (() => {
                                             const v =
@@ -4258,12 +4262,12 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
                                         </span>
                                       )}
                                     {hasTeaching && (
-                                      <span
-                                        className="text-xs text-orange-600 font-bold whitespace-nowrap"
-                                        title="教學數量"
+                                      <button type="button" onClick={()=>setTraceSelection({name:row.name,tab:'teaching',field:field.key})}
+                                        className="text-xs text-orange-600 font-bold whitespace-nowrap underline decoration-dotted underline-offset-4"
+                                        title="查看教學分配來源"
                                       >
                                         (+{teachingCount})
-                                      </span>
+                                      </button>
                                     )}
                                   </div>
                                 )}
@@ -4295,7 +4299,7 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
                         <td className="px-4 py-2.5 text-center font-bold text-slate-800 bg-slate-50">
                           <div className="flex flex-col items-center justify-center gap-0.5">
                             <div className="flex items-center gap-1">
-                              <span>
+                              <button type="button" disabled={isEditing} onClick={()=>setTraceSelection({name:row.name,tab:'units'})} title="查看總點值計算來源" className="underline decoration-dotted underline-offset-4 disabled:no-underline">
                                 {Math.round(
                                   computeTotalUnits(row) +
                                     (includeEstimation
@@ -4303,7 +4307,7 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
                                         (row.estRemoteUnits || 0)
                                       : 0),
                                 )}
-                              </span>
+                              </button>
                             </div>
                             {(row.estOnsiteUnits > 0 ||
                               row.estRemoteUnits > 0) &&
