@@ -1,0 +1,37 @@
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
+if(!process.env.PGLITE_MODULE)throw Error('PGLITE_MODULE required; disposable local database only.');
+const {PGlite}=await import(pathToFileURL(resolve(process.env.PGLITE_MODULE)).href);const db=new PGlite();
+const file=name=>readFile(new URL(name,import.meta.url),'utf8');
+await db.exec(await file('./department-fixture.sql'));
+const sql=await file('../../supabase/migrations/20261212091026_department_versioned_writes.sql');await db.exec(sql);await db.exec(sql);
+const A='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',B='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',day='2026-12-15';
+const rows=async(module)=>(await db.query(`select to_jsonb(s) row from ${module==='physician'?'doctor_shifts':'health_mgmt_shifts'} s order by id`)).rows.map(r=>r.row);
+const group=(personId,reviewed,changes,date=day)=>({personId,date,expected_rows:reviewed.filter(r=>(r.doctor_id||r.userId)===personId&&r.date===date).map(({id,revision})=>({id,revision})),changes});
+const save=async(module,groups,scope=null)=>(await db.query('select save_department_shift_changes($1,$2,$3) result',[module,JSON.stringify(groups),scope?JSON.stringify(scope):null])).rows[0].result;
+const actor=async n=>db.query("select set_config('test.actor',$1,false)",[`${n}${n}${n}${n}${n}${n}${n}${n}-${n}${n}${n}${n}-4${n}${n}${n}-8${n}${n}${n}-${n}${n}${n}${n}${n}${n}${n}${n}${n}${n}${n}${n}`]);
+const report=[];
+try {
+ await actor(3);let result=await save('health_mgmt',[group(A,[],[{patch:{station:'H',task:'專案@@北投',time:'08:30-17:30'}}])]);
+ let hm=await rows('health_mgmt');assert.equal(hm[0].task,'專案@@北投');assert.equal(hm[0].time,'08:30-17:30');
+ await actor(4);await assert.rejects(()=>save('health_mgmt',[group(A,hm,[{id:hm[0].id,patch:{station:'HA'}}])]),/院區/);
+ await actor(3);await save('health_mgmt',[group(A,hm,[{id:hm[0].id,patch:{station:'HA'}}])]);assert.equal((await rows('health_mgmt'))[0].time,'08:30-17:30');
+ await assert.rejects(()=>save('health_mgmt',[group(A,hm,[{id:hm[0].id,patch:{station:'G'}}])]),/其他人更新/);report.push('home-campus authorization, worksite/time preserved, stale HM rejected');
+ await actor(5);await assert.rejects(()=>save('health_mgmt',[]),/權限/);await assert.rejects(()=>save('physician',[]),/權限/);
+ await actor(1);await db.exec(`update users set permissions='{physician_edit}' where id='viewer'`);await actor(5);await save('physician',[group(B,[],[{patch:{station:'CT'}}])]);await actor(1);await db.exec(`truncate doctor_shifts;update users set permissions='{}' where id='viewer'`);report.push('explicit edit permission honored independently of default role');
+ await actor(1);result=await save('physician',[group(A,[],[{patch:{station:'婦科'},pair_explanation:true}])]);let ds=await rows('physician');assert.equal(ds.length,2);assert.deepEqual(ds.map(s=>s.station).sort(),['婦科','解說'].sort());
+ const gyn=ds.find(s=>s.station==='婦科');await save('physician',[group(A,ds,[{id:gyn.id,patch:{work_time:'08:00-16:00'},pair_explanation:true}])]);assert.equal((await rows('physician')).length,2);
+ await assert.rejects(()=>save('physician',[group(A,ds,[{id:gyn.id,patch:{note:'old'}}])]),/其他人更新/);report.push('multirow physician day retained, gynecology pairing once, whole-group version checked');
+ ds=await rows('physician');await actor(6);await assert.rejects(()=>save('physician',[group(A,ds,[{id:gyn.id,patch:{scheduled_station:'CT'}}])]),/權限/);
+ await save('physician',[group(A,ds,[{id:gyn.id,patch:{station:'影像'}}])]);report.push('allocation supervisor cannot modify actual schedule');
+ await actor(1);ds=await rows('physician');await db.query("insert into settings values('locks',$1)",[JSON.stringify({lockedMonths:['2026-12']})]);await assert.rejects(()=>save('physician',[group(A,ds,[{id:gyn.id,patch:{note:'locked'}}])]),/鎖定/);await db.exec('truncate settings');
+ const scope={from:day,to:day,expected_rows:ds.map(({id,revision})=>({id,revision}))};await save('physician',[group(B,[],[{patch:{station:'CT'}}])]);let all=await rows('physician');await assert.rejects(()=>save('physician',[group(A,ds,ds.map(s=>({id:s.id,delete:true})))],scope),/已更新/);assert.deepEqual(await rows('physician'),all);report.push('month lock and stale whole-range clear reject without partial deletion');
+ await db.exec(`create function fail_last() returns trigger language plpgsql as $$begin if new.doctor_id='${B}' then raise exception 'synthetic last-row failure';end if;return new;end$$;create trigger fail_last before update on doctor_shifts for each row execute function fail_last();`);
+ const br=all.find(s=>s.doctor_id===B);await assert.rejects(()=>save('physician',[group(A,all,[{id:gyn.id,patch:{note:'must roll back'}}]),group(B,all,[{id:br.id,patch:{note:'fail'}}])]),/synthetic/);assert.deepEqual(await rows('physician'),all);await db.exec('drop trigger fail_last on doctor_shifts');report.push('last-row failure rolls back whole batch');
+ await db.query("insert into cloud_schedule_entries values(gen_random_uuid(),$1,$2,'[\"helper\"]','proofreader')",[A,day]);
+ await db.exec(`grant usage on schema public,auth to authenticated;grant select,insert,update,delete on all tables in schema public to authenticated;alter table cloud_schedule_entries enable row level security;create policy read_cloud on cloud_schedule_entries for select to authenticated using(true);create policy deny_cloud_update on cloud_schedule_entries for update to authenticated using(true) with check(false);set role authenticated;`);
+ all=await rows('physician');await assert.rejects(()=>save('physician',[group(A,all,[{id:gyn.id,patch:{location:'北投'}}])]),/row-level security/);assert.deepEqual(await rows('physician'),all);await db.exec('reset role');report.push('dependent cloud RLS failure rolls back physician update');
+ console.log(JSON.stringify({passed:report},null,2));
+}finally{await db.close();}

@@ -1,3 +1,5 @@
+import {beginReportExport,reportReadLabel} from "../services/reportExportGuard";
+import ScheduleWriteError from "../components/shared/ScheduleWriteError";
 import {createScheduleLookup,firstById} from '../services/scheduleLookup';
 import HealthMgmtProjectRows from "../components/physician/HealthMgmtProjectRows";
 import { getPersonalStatisticsRanges } from "../services/statisticsCoverage";
@@ -520,6 +522,8 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
     currentUser.role === UserRole.SYSTEM_ADMIN ||
     currentUser.permissions?.includes(PERMISSIONS.EDIT_SETTINGS);
 
+  const [scheduleWriteError,setScheduleWriteError]=useState('');
+  const guardDoctorAction=<A extends unknown[],>(action:(...args:A)=>Promise<unknown>)=>(...args:A)=>{setScheduleWriteError('');return action(...args).catch(error=>setScheduleWriteError(error instanceof Error?error.message:'儲存未確認，請重新讀取。'));};
   const [doctors, setDoctors] = useState<Doctor[]>([]);
   const [savingId, setSavingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -541,8 +545,9 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
     startDate: `${currentYearMonth}-01`,
     endDate: `${currentYearMonth}-${new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, 0).getDate()}`,
   }, currentYearMonth, doctors));
-  const periodKey = `${currentYearMonth}:${periodRangesKey}`;
+  const periodKey = `${db.getPageReadEpoch()}:${currentYearMonth}:${periodRangesKey}`;
   const [loadedPeriodKey, setLoadedPeriodKey] = useState("");
+  const [periodCheckedAt,setPeriodCheckedAt]=useState("");
   const [periodLoadError, setPeriodLoadError] = useState("");
   const [periodLoadAttempt, setPeriodLoadAttempt] = useState(0);
   const periodReady = loadedPeriodKey === periodKey;
@@ -557,14 +562,14 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
       await db.loadStatisticsRanges("doctor", JSON.parse(periodRangesKey), periodLoadAttempt > 0);
       if (!cancelled) {
         setShifts(db.getDoctorShifts());
-        setLoadedPeriodKey(periodKey);
+        setLoadedPeriodKey(periodKey);setPeriodCheckedAt(new Date().toISOString());
       }
     };
     load().catch(error => {
       if (!cancelled) setPeriodLoadError(error.message || "班表載入失敗，請重試。");
     });
     return () => { cancelled = true; };
-  }, [currentYearMonth, periodRangesKey, periodLoadAttempt]);
+  }, [currentYearMonth, periodRangesKey, periodLoadAttempt, periodKey]);
 
   const [staffShifts, setStaffShifts] = useState(db.shifts); // New: For Radiologist Total Count
   // Fetch all users for name resolution (radiographers)
@@ -637,6 +642,7 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
   const [selectedCell, setSelectedCell] = useState<{
     doctorId: string;
     date: string;
+    reviewed?:DoctorShift[];
   } | null>(null);
   const [editData, setEditData] = useState<{
     station: string;
@@ -801,6 +807,7 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
     station: string;
     location: string;
     date: string;
+    reviewed?:DoctorShift[];
   } | null>(null);
   const [showAutoScheduleConfirm, setShowAutoScheduleConfirm] = useState(false);
   const [isAutoScheduling, setIsAutoScheduling] = useState(false);
@@ -811,6 +818,7 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
   const [targetDays, setTargetDays] = useState<Record<string, number>>({});
   const [batchDays, setBatchDays] = useState<number>(20); // Default batch value
 
+  const [simulationReviewed,setSimulationReviewed]=useState<DoctorShift[]>([]);
   const [simulatedShifts, setSimulatedShifts] = useState<DoctorShift[] | null>(
     null,
   );
@@ -951,12 +959,12 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
       !currentUser.permissions?.includes(PERMISSIONS.EDIT_PHYSICIAN)
     )
       return;
-    setAssignModal({ station, location, date });
+    setAssignModal({ station, location, date,reviewed:activeShifts.filter(s=>s.date===date) });
   };
 
-  const handleClearLateShift = async (doctorId: string) => {
+  const handleClearLateShift = guardDoctorAction(async (doctorId: string) => {
     if (!assignModal || assignModal.station !== "晚班") return;
-    const contextShifts = isSimulationMode ? simulatedShifts || [] : activeShifts;
+    const contextShifts = isSimulationMode ? simulatedShifts || [] : assignModal.reviewed||activeShifts;
     const shift = contextShifts.find((s) =>
       s.doctorId === doctorId &&
       s.date === assignModal.date &&
@@ -982,18 +990,19 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
         undefined,
         undefined,
         updatedShift.task,
+        contextShifts,
       );
     }
     setAssignModal(null);
-  };
+  });
 
-  const handleAssignDoctor = async (doctorId: string) => {
+  const handleAssignDoctor = guardDoctorAction(async (doctorId: string) => {
     if (!assignModal) return;
 
     // Check if doctor already has a shift in current context
     const contextShifts = isSimulationMode
       ? simulatedShifts || []
-      : activeShifts;
+      : assignModal.reviewed||activeShifts;
     const doc = doctorById.get(doctorId);
     const existingShift = contextShifts.find(
       (s) => s.doctorId === doctorId && s.date === assignModal.date,
@@ -1031,6 +1040,7 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
           undefined,
           undefined,
           updatedShift.task,
+          contextShifts,
         );
       }
       setAssignModal(null);
@@ -1082,12 +1092,14 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
         undefined,
         undefined,
         assignModal.location,
+        undefined,
+        contextShifts,
       );
     }
     setAssignModal(null);
-  };
+  });
 
-  const handleCellClick = async (doctorId: string, date: string) => {
+  const handleCellClick = guardDoctorAction(async (doctorId: string, date: string) => {
     if (
       currentUser.role !== UserRole.SYSTEM_ADMIN &&
       !currentUser.permissions?.includes(PERMISSIONS.EDIT_PHYSICIAN)
@@ -1122,9 +1134,9 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
       }
 
       if (shift && shift.scheduled_station === "X") {
-        await db.assignDoctorSchedule(doctorId, date, "");
+        await db.assignDoctorSchedule(doctorId, date, "",undefined,undefined,undefined,undefined,contextShifts);
       } else {
-        await db.assignDoctorSchedule(doctorId, date, "X");
+        await db.assignDoctorSchedule(doctorId, date, "X",undefined,undefined,undefined,undefined,contextShifts);
       }
       setShifts([...db.getDoctorShifts()]);
       return;
@@ -1157,6 +1169,7 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
         undefined,
         quickAssignData.location,
         quickAssignData.task,
+        contextShifts,
       );
       setShifts(db.getDoctorShifts());
       return;
@@ -1187,10 +1200,10 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
         task: ws?.task || "",
       });
     }
-    setSelectedCell({ doctorId, date });
-  };
+    setSelectedCell({ doctorId, date,reviewed:contextShifts.filter(s=>s.doctorId===doctorId&&s.date===date) });
+  });
 
-  const handleSave = async () => {
+  const handleSave = guardDoctorAction(async () => {
     if (!selectedCell) return;
 
     if (isSimulationMode) {
@@ -1227,12 +1240,13 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
       editData.note,
       editData.location,
       editData.task,
+      selectedCell.reviewed,
     );
     setShifts(db.getDoctorShifts());
     setSelectedCell(null);
-  };
+  });
 
-  const handleDelete = async () => {
+  const handleDelete = guardDoctorAction(async () => {
     if (!selectedCell) return;
 
     if (isSimulationMode) {
@@ -1247,22 +1261,26 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
       return;
     }
 
-    await db.assignDoctorSchedule(selectedCell.doctorId, selectedCell.date, "");
+    await db.assignDoctorSchedule(selectedCell.doctorId, selectedCell.date, "",undefined,undefined,undefined,undefined,selectedCell.reviewed);
     setShifts(db.getDoctorShifts());
     setSelectedCell(null);
-  };
+  });
 
+  const physicianExportScope=useRef('');
+  physicianExportScope.current=JSON.stringify([periodKey,loadedPeriodKey,periodCheckedAt,periodLoadError,isSimulationMode,simulatedShifts]);
+  const capturePhysicianExport=()=>beginReportExport(periodReady&&!db.getPageRecoveryStatus().refreshing,periodLoadError||db.getPageRecoveryStatus().error,()=>physicianExportScope.current+db.getStatisticsExportToken('doctor'));
   const handleExportPDF = async (e?: React.MouseEvent) => {
     if (e) e.preventDefault();
 
     try {
+      const check=capturePhysicianExport();
       const { jsPDF, autoTable } = await loadPdfLibraries();
       const doc = new jsPDF("l", "mm", "a4");
       const fontName = await loadChineseFontToDoc(doc);
 
       const title = "醫師排班表";
       const subtitle = `${dateRange[0]} ~ ${dateRange[dateRange.length - 1]}`;
-      const exportDate = `匯出日期: ${new Date().toLocaleDateString("zh-TW")}`;
+      const exportDate = `${isSimulationMode?"模擬排班｜":""}${reportReadLabel(periodCheckedAt)}`;
 
       const drawHeaders = () => {
         doc.setFont(fontName);
@@ -2436,6 +2454,7 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
             : "";
       const filename = `${year}${month} 醫師排班表-${viewSuffix}.pdf`;
 
+      check();
       doc.save(filename);
     } catch (error: any) {
       console.error(error);
@@ -2446,6 +2465,7 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
   const handleExportExcel = async (e?: React.MouseEvent) => {
     if (e) e.preventDefault();
     try {
+      const check=capturePhysicianExport();
       const ExcelJS = (await import("exceljs")).default;
       const workbook = new ExcelJS.Workbook();
       initializeExcelWorkbook(
@@ -2618,7 +2638,7 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
         titleRow.getCell(1).alignment = alignCenter;
         titleRow.height = 30;
 
-        styleExcelSubtitle(sheet, subtitle, dateRange.length + 1, 2);
+        styleExcelSubtitle(sheet, `${isSimulationMode?"模擬排班｜":""}${subtitle}；${reportReadLabel(periodCheckedAt)}`, dateRange.length + 1, 2);
 
         // Row 3: Date
         const headerRow = sheet.getRow(3);
@@ -3205,6 +3225,7 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
       const buffer = await workbook.xlsx.writeBuffer();
       const year = currentDate.getFullYear();
       const month = String(currentDate.getMonth() + 1).padStart(2, "0");
+      check();
       downloadExcelBuffer(buffer, `${year}${month} 醫師排班表.xlsx`);
     } catch (error: any) {
       console.error("Excel Export Failed:", error);
@@ -3248,13 +3269,14 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
     setTargetDays(updated);
   };
 
-  const handleAutoSchedule = async () => {
+  const handleAutoSchedule = guardDoctorAction(async () => {
     setIsAutoScheduling(true);
     setShowTargetDaysModal(false);
     try {
       const startDate = dateRange[0];
       const endDate = dateRange[dateRange.length - 1];
       // Dry run for simulation
+      setSimulationReviewed([...activeShifts]);
       const result = await db.autoScheduleDoctors(
         startDate,
         endDate,
@@ -3272,14 +3294,14 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
       setIsAutoScheduling(false);
       setShowAutoScheduleConfirm(false);
     }
-  };
+  });
 
   const handleCancelSimulation = () => {
     setSimulatedShifts(null);
     setIsSimulationMode(false);
   };
 
-  const handleSaveSimulation = async () => {
+  const handleSaveSimulation = guardDoctorAction(async () => {
     if (!simulatedShifts) return;
 
     // 檢查月份是否已鎖定
@@ -3291,20 +3313,7 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
 
     setIsAutoScheduling(true);
     try {
-      // Commit the simulated shifts to the database
-      // Note: In store.ts we already have assignDoctorSchedule, but we'll use a batch approach if possible or iterate.
-      // For now, let's iterate to ensure all hooks/listeners trigger correctly.
-      for (const s of simulatedShifts) {
-        await db.assignDoctorSchedule(
-          s.doctorId,
-          s.date,
-          s.station,
-          s.workTime,
-          s.note,
-          s.location,
-          s.task,
-        );
-      }
+      await db.saveDoctorShifts(simulatedShifts.map(s=>({...s,station:simulationReviewed.find(old=>old.doctorId===s.doctorId&&old.date===s.date)?.station||'未分配',scheduled_station:s.scheduled_station||s.station})),simulationReviewed,true);
 
       setShifts(db.getDoctorShifts());
       setSimulatedShifts(null);
@@ -3322,14 +3331,14 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
       });
     } catch (e) {
       console.error(e);
-      alert("儲存失敗");
+      alert(e instanceof Error?e.message:'儲存未完成，請重新讀取。');
     } finally {
       setIsAutoScheduling(false);
     }
-  };
+  });
 
   // New: Daily View specific actions
-  const handleAutoScheduleDay = async () => {
+  const handleAutoScheduleDay = guardDoctorAction(async () => {
     if (
       !confirm(
         `確定要為 ${toLocalISOString(currentDate)} 執行自動排班嗎？\n(將會自動填補空缺)`,
@@ -3349,9 +3358,9 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
     } finally {
       setIsAutoScheduling(false);
     }
-  };
+  });
 
-  const handleClearDay = async () => {
+  const handleClearDay = guardDoctorAction(async () => {
     const targetDate = formatDateLocal(currentDate);
 
     // 檢查是否有手動排班記錄
@@ -3366,16 +3375,17 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
     if (!confirm(confirmMsg)) return;
 
     try {
-      await db.clearDoctorShifts(targetDate, targetDate);
+      await db.clearDoctorShifts(targetDate, targetDate,activeShifts);
       alert("已清空單日排班");
     } catch (error) {
       console.error(error);
       alert("清除失敗");
     }
-  };
+  });
 
   return (
     <div className="flex flex-col h-full bg-slate-50">
+      <ScheduleWriteError error={scheduleWriteError} onClose={()=>setScheduleWriteError('')} onReload={()=>void db.requestPageRecovery('manual').then(()=>{if(!db.getPageRecoveryStatus().error)setScheduleWriteError('');})}/>
       {!periodReady && (
         <div role="status" className={periodLoadError ? "px-4 py-2 bg-red-50 text-red-700" : "px-4 py-2 bg-blue-50 text-blue-700"}>
           {periodLoadError || "正在載入班表與個人週期資料…"}
@@ -6622,6 +6632,7 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
             </div>
 
             <div className="p-5 space-y-4 flex-1 overflow-y-auto">
+              <ScheduleWriteError error={scheduleWriteError} onClose={()=>setScheduleWriteError('')} onReload={()=>void db.requestPageRecovery('manual').then(()=>{if(!db.getPageRecoveryStatus().error)setScheduleWriteError('');})}/>
               {/* Station Selection */}
               <div className="space-y-1.5">
                 <label className="text-xs font-bold text-gray-500 uppercase flex justify-between">
@@ -6915,6 +6926,7 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
             </div>
 
             <div className="p-2 overflow-y-auto">
+              <ScheduleWriteError error={scheduleWriteError} onClose={()=>setScheduleWriteError('')} onReload={()=>void db.requestPageRecovery('manual').then(()=>{if(!db.getPageRecoveryStatus().error)setScheduleWriteError('');})}/>
               {(() => {
                 if (assignModal.station === "晚班") {
                   const contextShifts = isSimulationMode ? simulatedShifts || [] : activeShifts;
@@ -7097,7 +7109,7 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
                                     )}
                                   </div>
                                   <button
-                                    onClick={async () => {
+                                    onClick={guardDoctorAction(async () => {
                                       if (
                                         !confirm(
                                           `確定要清除 ${doc.name} 的崗位排班嗎？`,
@@ -7107,11 +7119,11 @@ ${flowWashNames ? "流+洗：" + flowWashNames : ""}${flowWashNames && (flowName
                                       await db.assignDoctorSchedule(
                                         doc.id,
                                         assignModal.date,
-                                        "",
+                                        "", undefined, undefined, undefined, undefined, assignModal.reviewed || activeShifts,
                                       );
                                       setShifts(db.getDoctorShifts());
                                       setAssignModal(null);
-                                    }}
+                                    })}
                                     className="shrink-0 p-1.5 text-red-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-all"
                                     title={`清除 ${doc.name} 的崗位`}
                                   >
