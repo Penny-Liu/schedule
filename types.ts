@@ -230,6 +230,7 @@ export interface Shift {
 }
 
 export interface HealthMgmtShift {
+  revision?: string;
   id: string;
   userId: string;
   date: string;
@@ -402,6 +403,7 @@ export interface FixedShift {
 }
 
 export interface DoctorShift {
+  revision?: string;
   id: string;
   doctorId: string;
   date: string; // YYYY-MM-DD

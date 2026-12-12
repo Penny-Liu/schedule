@@ -1,3 +1,5 @@
+import {beginReportExport,reportReadLabel} from "../services/reportExportGuard";
+import ScheduleWriteError from "../components/shared/ScheduleWriteError";
 import ScheduleReadStatus from "../components/shared/ScheduleReadStatus";
 import {usePageRecovery} from "../hooks/usePageRecovery";
 import { hmSpecialTaskLabel, compareHmProjectLast } from "../services/healthMgmtProject";
@@ -145,6 +147,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
   useEffect(() => {
     if (activeTab === 'today') void db.loadDataForMonth(todayDate.getFullYear(), todayDate.getMonth() + 1).catch(()=>{});
   }, [activeTab, todayDate]);
+  const [scheduleWriteError,setScheduleWriteError]=useState("");
   const [shifts, setShifts] = useState<HealthMgmtShift[]>([]);
   const [hmStations, setHmStations] = useState<string[]>(
     db.getHealthMgmtStations(),
@@ -246,6 +249,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
   const [selectedCell, setSelectedCell] = useState<{
     userId: string;
     date: string;
+    reviewed?: HealthMgmtShift[];
   } | null>(null);
   const [editingShiftTime, setEditingShiftTime] = useState("");
   const [editingShiftTask, setEditingShiftTask] = useState(""); // This will map to 'station' (崗位)
@@ -496,6 +500,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
     station: string,
     task?: string,
     location?: string,
+    reviewed?: HealthMgmtShift[],
   ) => {
     if (isHmReadOnly) return;
 
@@ -509,20 +514,21 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
     }
 
     try {
-      const existing = shifts.find(
+      const baseline=reviewed||shifts.filter(s=>s.userId===userId&&s.date===date);
+      const existing = baseline.find(
         (s) => s.userId === userId && s.date === date,
       );
 
       if (existing) {
         if (!station && !task && !location) {
-          await db.deleteHealthMgmtShift(userId, date);
+          await db.deleteHealthMgmtShift(userId, date,baseline);
         } else {
           await db.upsertHealthMgmtShift({
             ...existing,
             station: station || "",
             task,
             location,
-          });
+          },baseline);
         }
       } else if (station || task || location) {
         const newShift: HealthMgmtShift = {
@@ -533,13 +539,12 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
           task,
           location,
         };
-        await db.upsertHealthMgmtShift(newShift);
+        await db.upsertHealthMgmtShift(newShift,baseline);
       }
     } catch (err) {
       console.error("[HealthMgmtPage] handleUpdateShift failed:", err);
-      alert(
-        `健管排班更新失敗: ${err instanceof Error ? err.message : JSON.stringify(err)}`,
-      );
+      setScheduleWriteError(err instanceof Error?err.message:"儲存未確認，請重新讀取。");
+      throw err;
     }
   };
 
@@ -562,7 +567,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
         );
       } else {
         // Open Inline Popup
-        setSelectedCell({ userId, date });
+        setSelectedCell({ userId, date,reviewed:shifts.filter(s=>s.userId===userId&&s.date===date) });
         const existing = shifts.find(
           (s) => s.userId === userId && s.date === date,
         );
@@ -655,6 +660,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
         editingShiftTask === "假"
           ? undefined
           : editingShiftLocation || undefined,
+        selectedCell.reviewed,
       );
       setSelectedCell(null);
       setEditingShiftCustomTask("");
@@ -723,7 +729,11 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
     }
   };
 
+  const statisticsExportScope=useRef('');
+  statisticsExportScope.current=JSON.stringify([personalDataKey,personalLoadedKey,personalCheckedAt,personalError,hmStatsScope,personalCycles]);
   const handleExportStats = async () => {
+    try {
+    const check=beginReportExport(section==="statistics"&&personalReady&&!db.getPageRecoveryStatus().refreshing,personalError||db.getPageRecoveryStatus().error,()=>statisticsExportScope.current+db.getStatisticsExportToken('healthMgmt'));
     if(section==="statistics"&&!personalReady){alert("請先完成個人週期與排班資料讀取");return;}
     const ExcelJS = await loadExcelJS();
     const label =
@@ -738,7 +748,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
     initializeExcelWorkbook(workbook, `健管排班統計 ${rangeStr}`);
 
     styleExcelTitle(ws, "健管排班統計", 16 + hmStations.length);
-    const titleRow = ws.addRow([`統計區間：${rangeStr}`]);
+    const titleRow = ws.addRow([`統計區間：${rangeStr}；${reportReadLabel(personalCheckedAt)}`]);
     titleRow.font = {
       name: "微軟正黑體",
       italic: true,
@@ -798,7 +808,9 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
       autoFilter: true,
     });
     const buffer = await workbook.xlsx.writeBuffer();
+    check();
     downloadExcelBuffer(buffer, `${locPrefix}健管排班統計_${label}.xlsx`);
+    }catch(error){alert(error instanceof Error?error.message:"匯出失敗，請重試。");}
   };
 
   const handleExportScheduleExcel = async () => {
@@ -1229,6 +1241,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
       );
       const newShift: HealthMgmtShift = {
         id: existing?.id || "",
+        revision: existing?.revision,
         userId,
         date,
         station: station ? station.replace(/^麻/, "A") : station,
@@ -1241,27 +1254,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
       // If station is empty, it deletes it in upsert if it's the only shift.
       await db.upsertHealthMgmtShift(newShift);
 
-      // Update local state instead of doing full reload
-      setShifts((prev) => {
-        const idx = prev.findIndex(
-          (s) => s.userId === userId && s.date === date,
-        );
-        if (station === "" || station === "清除") {
-          if (idx !== -1) {
-            const newArr = [...prev];
-            newArr.splice(idx, 1);
-            return newArr;
-          }
-          return prev;
-        }
-
-        if (idx !== -1) {
-          const newArr = [...prev];
-          newArr[idx] = { ...newArr[idx], ...newShift };
-          return newArr;
-        }
-        return [...prev, newShift];
-      });
+      setShifts(db.getHealthMgmtShifts());
     } catch (err) {
       console.error("[HealthMgmtPage] handleUpdateAnesShift failed:", err);
       alert(
@@ -1837,6 +1830,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
 
   return (
     <div className="p-1 md:p-2 w-full h-full flex flex-col overflow-hidden bg-slate-50">
+      <ScheduleWriteError error={scheduleWriteError} onClose={()=>setScheduleWriteError("")} onReload={()=>void db.requestPageRecovery("manual").then(()=>{if(!db.getPageRecoveryStatus().error)setScheduleWriteError("");})}/>
       <ConfirmModal
         isOpen={!!deleteTargetId}
         onClose={() => setDeleteTargetId(null)}
@@ -2578,12 +2572,13 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
               geneHShifts={geneHShifts}
               geneHReady={geneHReady}
               canEdit={!isHmReadOnly}
-              onSaveShift={async (userId, date, time) => {
-                const existing = shifts.find(
+              onSaveShift={async (userId, date, time,reviewed) => {
+                const baseline=reviewed||shifts.filter(s=>s.userId===userId&&s.date===date);
+                const existing = baseline.find(
                   (s) => s.userId === userId && s.date === date,
                 );
                 if (existing) {
-                  await db.upsertHealthMgmtShift({ ...existing, time });
+                  await db.upsertHealthMgmtShift({ ...existing, time },baseline);
                 } else {
                   // If no existing shift, we need to create one.
                   // But HMTodayView only shows people with existing shifts in HM groups.
@@ -2599,7 +2594,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                       station: "接待", // Default station if none exists but we're setting time
                       time,
                       location: staffMember.location || currentUserLocation,
-                    });
+                    },baseline);
                   }
                 }
               }}
@@ -4477,7 +4472,7 @@ const HMTodayView: React.FC<{
   geneHShifts?: any[];
   geneHReady?: boolean;
   canEdit?: boolean;
-  onSaveShift?: (userId: string, date: string, time: string) => Promise<void>;
+  onSaveShift?: (userId: string, date: string, time: string,reviewed?:HealthMgmtShift[]) => Promise<void>;
 }> = ({
   authUserId,
   date,
@@ -4499,6 +4494,7 @@ const HMTodayView: React.FC<{
     currentTime: string;
     date: string;
     isAnes?: boolean;
+    reviewed?: HealthMgmtShift[];
   } | null>(null);
   const [editingTime, setEditingTime] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -4934,6 +4930,7 @@ const HMTodayView: React.FC<{
                               name: m.name,
                               currentTime: m.time,
                               date: dateStr,
+                              reviewed:shifts.filter(s=>s.userId===m.raw.userId&&s.date===dateStr),
                             });
                             setEditingTime(m.time || "");
                           }}
@@ -5061,9 +5058,10 @@ const HMTodayView: React.FC<{
                             editingMember.userId,
                             editingMember.date,
                             "",
+                            editingMember.reviewed,
                           );
                         setEditingMember(null);
-                      } finally {
+                      } catch(error){alert(error instanceof Error?error.message:'儲存未完成，請重新核對。');} finally {
                         setIsSubmitting(false);
                       }
                     }}
@@ -5083,9 +5081,10 @@ const HMTodayView: React.FC<{
                           editingMember.userId,
                           editingMember.date,
                           editingTime,
+                          editingMember.reviewed,
                         );
                       setEditingMember(null);
-                    } finally {
+                    } catch(error){alert(error instanceof Error?error.message:'儲存未完成，請重新核對。');} finally {
                       setIsSubmitting(false);
                     }
                   }}

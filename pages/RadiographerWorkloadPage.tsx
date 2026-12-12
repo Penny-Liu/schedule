@@ -1,3 +1,4 @@
+import {beginReportExport,reportReadLabel} from "../services/reportExportGuard";
 import GradeManagement from "../components/grades/GradeManagement";
 import { useRadiographerGradeLabels } from "../hooks/useRadiographerGradeLabels";
 import { fetchGradeSummary, gradeError } from "../services/radiographerGradeData";
@@ -10,7 +11,7 @@ import MonthlyReportOrder from "../components/workload/MonthlyReportOrder";
 import { applyMonthlyOrder, applyMonthlyClassOrder, readMonthlyOrder } from "../services/monthlyReportOrder";
 import { getAutomaticTeachingRemainder } from "../services/radiographerTeachingRemainder";
 import { getRadiographerCycleForMonth, getRadiographerCycleMonthKey, getRadiographerDefaultCycleSelection } from "../services/radiographerCycleDates";
-import React, { useState, useMemo, useEffect, useCallback } from "react";
+import React, { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import {
   User,
   StationDefault,
@@ -315,6 +316,8 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
   const [selectedDate, setSelectedDate] = useState<string>("");
   const [cycleDailyData, setCycleDailyData] = useState<any[]>([]);
   const [trialWorkloadReady, setTrialWorkloadReady] = useState(false);
+  const [reportRead,setReportRead]=useState({key:'',checkedAt:'',error:''});
+  const reportScopeRef=useRef('');
   const [savedTeachingAllocations, setSavedTeachingAllocations] = useState<
     RadiographerTeachingAllocation[]
   >([]);
@@ -564,19 +567,19 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
     );
   };
 
-  const dailyWorkloadScopeKey=JSON.stringify([generalDates[0],generalDates[generalDates.length-1],currentMonth,selectedDate,radiographers.map(person=>[person.id,person.personalCycles?.[currentMonth]])]);
+  const dailyWorkloadScopeKey=JSON.stringify([db.getPageReadEpoch(),generalDates[0],generalDates[generalDates.length-1],currentMonth,selectedDate,radiographers.map(person=>[person.id,person.personalCycles?.[currentMonth]])]);
   useEffect(()=>{
     let active=true,pending:Promise<void>|null=null,pendingEpoch=-1;
     const load=()=>{
-      const epoch=db.getPageReadEpoch();if(pending&&pendingEpoch===epoch)return pending;pendingEpoch=epoch;setTrialWorkloadReady(false);
+      const epoch=db.getPageReadEpoch();if(pending&&pendingEpoch===epoch)return pending;pendingEpoch=epoch;setTrialWorkloadReady(false);setReportRead({key:"",checkedAt:"",error:""});
       if(!generalDates.length||!radiographers.length)return Promise.resolve();
       let minDate=generalDates[0],maxDate=generalDates[generalDates.length-1];
       for(const person of radiographers){const cycle=person.personalCycles?.[currentMonth];if(cycle?.startDate&&cycle.startDate<minDate)minDate=cycle.startDate;if(cycle?.endDate&&cycle.endDate>maxDate)maxDate=cycle.endDate;}
       if(selectedDate&&selectedDate<minDate)minDate=selectedDate;if(selectedDate&&selectedDate>maxDate)maxDate=selectedDate;
       const start=new Date(minDate+'T12:00:00');start.setDate(start.getDate()-5);const fetchFrom=toLocalISOString(start);
-      pending=Promise.all([db.fetchDailyWorkloadsByRange(fetchFrom,maxDate),fetchTeachingAllocationsByRange(fetchFrom,maxDate)]).then(([daily,teaching])=>{
-        if(!active||epoch!==db.getPageReadEpoch())return;setCycleDailyData(daily);setSavedTeachingAllocations(teaching);setTrialWorkloadReady(true);setCycleDailyDataDebug(`Success: fetched ${daily.length} rows, range: ${minDate} to ${maxDate}`);
-      }).catch(error=>{if(active&&epoch===db.getPageReadEpoch()){setCycleDailyDataDebug(`Error: ${error.message}, range: ${minDate} to ${maxDate}`);setTrialWorkloadReady(false);throw error;}}).finally(()=>{if(pendingEpoch===epoch)pending=null;});return pending;
+      pending=(async()=>{const [year,month]=currentMonth.split('-').map(Number);await db.loadDataForMonth(year,month,{requireComplete:true});await db.loadStatisticsRanges('radiographer',[{startDate:fetchFrom,endDate:maxDate}],refreshCycleDailyDataTrigger>0);return Promise.all([db.fetchDailyWorkloadsByRange(fetchFrom,maxDate),fetchTeachingAllocationsByRange(fetchFrom,maxDate)]);})().then(([daily,teaching])=>{
+        if(!active||epoch!==db.getPageReadEpoch())return;setCycleDailyData(daily);setSavedTeachingAllocations(teaching);setTrialWorkloadReady(true);setReportRead({key:dailyWorkloadScopeKey,checkedAt:new Date().toISOString(),error:""});setCycleDailyDataDebug(`Success: fetched ${daily.length} rows, range: ${minDate} to ${maxDate}`);
+      }).catch(error=>{if(active&&epoch===db.getPageReadEpoch()){setCycleDailyDataDebug(`Error: ${error.message}, range: ${minDate} to ${maxDate}`);setTrialWorkloadReady(false);setReportRead({key:"",checkedAt:"",error:error.message||"讀取失敗"});throw error;}}).finally(()=>{if(pendingEpoch===epoch)pending=null;});return pending;
     };
     void load().catch(()=>{});const unregister=db.registerPageRefresher(load);return()=>{active=false;unregister();};
   },[dailyWorkloadScopeKey,refreshCycleDailyDataTrigger]);
@@ -1906,10 +1909,11 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
     shifts,
   ]);
 
-  const handleLineCopy = () => {
-    navigator.clipboard.writeText(lineText);
-    setLineCopied(true);
-    setTimeout(() => setLineCopied(false), 2500);
+  reportScopeRef.current=JSON.stringify([dailyWorkloadScopeKey,reportRead,includeEstimation,weights,groupAssignments,manualReportOrder,editingData,lineText,cycleDailyData,savedTeachingAllocations]);
+  const captureReport=()=>beginReportExport(trialWorkloadReady&&reportRead.key===dailyWorkloadScopeKey&&!db.getPageRecoveryStatus().refreshing,reportRead.error||db.getPageRecoveryStatus().error,()=>reportScopeRef.current+db.getStatisticsExportToken('radiographer'));
+  const handleLineCopy = async () => {
+    try {const check=captureReport();check();await navigator.clipboard.writeText(`${lineText}\n\n統計期間：${selectedDate||`${generalDates[0]}～${generalDates.at(-1)}`}\n${reportReadLabel(reportRead.checkedAt)}`);setLineCopied(true);setTimeout(()=>setLineCopied(false),2500);}
+    catch(error){alert(error instanceof Error?error.message:'複製失敗，請重試。');}
   };
 
   const handleSaveWeights = async () => {
@@ -2252,11 +2256,12 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
 
   const handleExportDaily = async () => {
     try {
+      const check=captureReport();
       const startDate = generalDates[0];
       const endDate = generalDates[generalDates.length - 1];
       if (!startDate || !endDate) return;
 
-      const dailyData = await db.fetchDailyWorkloadsByRange(startDate, endDate);
+      const dailyData = cycleDailyData.filter(row=>row.date>=startDate&&row.date<=endDate).map(row=>({...row}));
       if (dailyData.length === 0) {
         alert(`這段期間 (${startDate} ~ ${endDate}) 沒有找到每日明細資料。`);
         return;
@@ -2295,12 +2300,13 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
       worksheet.spliceRows(1, 0, [], []);
       styleExcelTitle(worksheet, "每日放射師工作量明細", 14);
       worksheet.mergeCells(2, 1, 2, 14);
-      worksheet.getCell(2, 1).value = `統計區間：${startDate} ~ ${endDate}`;
+      worksheet.getCell(2, 1).value = `統計區間：${startDate} ~ ${endDate}；${reportReadLabel(reportRead.checkedAt)}`;
       worksheet.getCell(2, 1).font = { name: "微軟正黑體", italic: true, color: { argb: "FF475569" } };
       worksheet.getCell(2, 1).alignment = { horizontal: "center", vertical: "middle" };
       finalizeExcelWorksheet(worksheet, { headerRows: [3], dataStartRow: 4, lastColumn: 14, freezeRows: 3, autoFilter: true });
 
       const buffer = await workbook.xlsx.writeBuffer();
+      check();
       downloadExcelBuffer(buffer, `每日放射師工作量明細_${startDate}_${endDate}.xlsx`);
     } catch (e: any) {
       console.error("Export daily Excel failed", e);
@@ -2310,6 +2316,7 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
 
   const handleExport = async () => {
     try {
+      const check=captureReport();
       const ExcelJS = await loadExcelJS();
       const workbook = new ExcelJS.Workbook();
       const worksheet = workbook.addWorksheet("工作量統計");
@@ -3377,8 +3384,9 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
       worksheet2.pageSetup.printTitlesRow = "2:2";
       worksheet3.pageSetup.printTitlesRow = "2:2";
       if (ws4) optimizeMonthlyReadability(ws4, { names: [] });
-      setMonthlyReportTitle(worksheet, `${y}年 ${mm}月放射師工作量統計`, `排班週期：${cycleText}（${dateRangeText}）`);
+      setMonthlyReportTitle(worksheet, `${y}年 ${mm}月放射師工作量統計`, `排班週期：${cycleText}（${dateRangeText}）；${reportReadLabel(reportRead.checkedAt)}`);
       const buffer = await workbook.xlsx.writeBuffer();
+      check();
       downloadExcelBuffer(buffer, `放射師工作量統計_${currentMonth}.xlsx`);
       const exportWarnings = [missingBirthDateNames.length ? `以下放射師尚未設定出生年月日，年紀欄留白：${missingBirthDateNames.join("、")}` : "", gradeReadWarning ? `核定職等資料未能載入：${gradeReadWarning}` : ""].filter(Boolean);
       if (exportWarnings.length) alert(`Excel 已匯出。\n${exportWarnings.join("\n")}`);
@@ -3393,6 +3401,11 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
 
   return (
     <div className="h-full flex flex-col bg-slate-50 relative z-20">
+      <div role={reportRead.error?'alert':'status'} className={`shrink-0 px-4 py-2 text-xs ${reportRead.error?'bg-red-50 text-red-700':'bg-slate-100 text-slate-600'}`}>
+        統計期間：{generalDates[0]} ～ {generalDates.at(-1)}（含個人跨月週期與報告區間）｜{reportRead.error?`資料未完整：${reportRead.error}`:reportRead.key===dailyWorkloadScopeKey?reportReadLabel(reportRead.checkedAt):'資料讀取中，暫停匯出／複製'}
+        <button type="button" className="ml-3 underline" onClick={()=>setRefreshCycleDailyDataTrigger(v=>v+1)}>重新核對</button>
+        <span className="ml-2">此為 App 讀取狀態，不代表每一天上游檢查量皆已同步。</span>
+      </div>
       <div className="flex-none px-4 py-3 md:px-6 md:py-4 bg-white border-b border-slate-200 shadow-sm">
         <div className="flex flex-col md:flex-row md:justify-between md:items-center gap-3">
           <div className="flex items-center gap-3 md:gap-4">

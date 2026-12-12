@@ -860,7 +860,7 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
         if (s.scheduled_station?.includes("遠") && s.station === "未分配") {
           // Using setTimeout to prevent state update loops during render phase
           setTimeout(() => {
-            db.assignDoctor(s.doctorId, s.date, "遠"); // Auto-set to '遠'
+            void db.assignDoctor(s.doctorId, s.date, "遠", undefined, undefined, undefined, undefined, shifts).catch(error => showToast(error.message, "error")); // Auto-set to '遠'
           }, 0);
         }
       });
@@ -6846,17 +6846,17 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
                                           {isSupervisor && isEditMode && (
                                             <button
                                               type="button"
-                                              onClick={(e) => {
+                                              onClick={async (e) => {
                                                 e.stopPropagation();
-                                                db.assignDoctor(
+                                                try { await db.assignDoctor(
                                                   doc?.id || "",
                                                   date,
-                                                  "未分配",
+                                                  "未分配", undefined, undefined, undefined, undefined, doctorShifts,
                                                 );
                                                 showToast(
                                                   "已移回上班醫師",
                                                   "success",
-                                                );
+                                                ); } catch (error) { showToast(error instanceof Error ? error.message : "儲存失敗", "error"); }
                                               }}
                                               className={`${isReadOnlyRow ? "text-slate-400 hover:text-red-400" : "text-teal-600 hover:text-red-500"} absolute right-0.5`}
                                             >
@@ -6876,7 +6876,7 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
                                           +
                                           <select
                                             className="w-full h-full opacity-0 absolute inset-0 cursor-pointer"
-                                            onChange={(e) => {
+                                            onChange={async (e) => {
                                               if (e.target.value) {
                                                 // Determine target station based on row
                                                 let targetStation = "未分配";
@@ -6887,16 +6887,17 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
                                                 if (rowLabel === "支援")
                                                   targetStation = "支援";
 
-                                                db.assignDoctor(
+                                                try { await db.assignDoctor(
                                                   e.target.value,
                                                   date,
-                                                  targetStation,
+                                                  targetStation, undefined, undefined, undefined, undefined, doctorShifts,
                                                 );
                                                 showToast(
                                                   "已指派醫師",
                                                   "success",
                                                 );
                                                 e.target.value = ""; // Reset
+                                                } catch (error) { showToast(error instanceof Error ? error.message : "儲存失敗", "error"); }
                                               }
                                             }}
                                             value=""

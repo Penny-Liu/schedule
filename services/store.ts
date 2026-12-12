@@ -1,3 +1,4 @@
+import {departmentGroup,departmentPerson,departmentKey,hmShiftPatch,doctorShiftPatch,departmentWriteError,validateDepartmentReceipt,mergeDepartmentReceipt,type DepartmentGroup,type DepartmentModule,type DepartmentRow} from "./departmentShiftWrites";
 import {shiftWriteChange,leaveShiftVersions,decodeShift,shiftWriteError,mergeCommittedShifts,shiftKey,validateShiftReceipt,type ShiftChange} from "./versionedShiftWrites";
 import {validateRadiographerShiftBatch} from "./shiftChangeReview";
 import {ScopedRealtime} from "./scopedRealtime";
@@ -241,6 +242,11 @@ class Store {
   private realtimeTables:string[]=[];
   private pageReadEpoch=0;
   getPageReadEpoch(){return this.pageReadEpoch;}
+  getStatisticsExportToken(kind:'radiographer'|'doctor'|'healthMgmt'){
+    return JSON.stringify([this.pageReadEpoch,dataUserKey(this.currentUser),this.getPageRecoveryStatus(),this.users,this.settings,
+      kind==='healthMgmt'?[this.healthMgmtStaff,this.healthMgmtShifts]:kind==='doctor'?[this.doctors,this.doctorShifts]:[this.shifts,this.doctorShifts,this.cloudScheduleEntries,this.workloads,this.leaves]]);
+  }
+
   private foreground=true;
   private online=true;
   private activityListeners=new Set<(active:boolean)=>void>();
@@ -790,7 +796,7 @@ class Store {
   private dataLoadQueue:Promise<void>=Promise.resolve();
 
   private resetModuleData(){
-    this.shiftMutationSequences.clear();this.deletedShiftIds.clear();
+    this.shiftMutationSequences.clear();this.deletedShiftIds.clear();this.departmentDeleted.health_mgmt.clear();this.departmentDeleted.physician.clear();
     this.pageReadEpoch++;
     void this.realtime.stop();this.realtimeTables=[];this.bufferedChanges=[];this.visiblePeriods.clear();this.visibleStatistics.clear();
     if(this.recoveryTimer)clearTimeout(this.recoveryTimer);this.recoveryTimer=undefined;this.recoveryResolve?.();this.recoveryResolve=undefined;this.recoveryPromise=null;
@@ -1379,6 +1385,7 @@ class Store {
 
   private handleRealtimeHMShiftUpdate(payload: any) {
     const { eventType, new: newRecord, old: oldRecord } = payload;
+    if(eventType==='DELETE')this.departmentDeleted.health_mgmt.add(oldRecord.id);else if(newRecord.id)this.departmentDeleted.health_mgmt.delete(newRecord.id);
     const record = { ...newRecord };
     if (record.id) this.mapFromDbFields(record);
 
@@ -1528,6 +1535,7 @@ class Store {
 
   private handleRealtimeDoctorShiftUpdate(payload: any) {
     const { eventType, new: newRecord, old: oldRecord } = payload;
+    if(eventType==='DELETE')this.departmentDeleted.physician.add(oldRecord.id);else if(newRecord.id)this.departmentDeleted.physician.delete(newRecord.id);
     const record = { ...newRecord };
     if (record.id) {
       const mapped = {
@@ -2748,129 +2756,49 @@ class Store {
     );
   }
 
-  async upsertHealthMgmtShift(shift: HealthMgmtShift) {
-    const isClearing =
-      (!shift.station || shift.station.trim() === "") &&
-      !shift.task &&
-      !shift.location;
-
-    // 1. Local state update: Optimistic update
-    if (isClearing) {
-      this.healthMgmtShifts = this.healthMgmtShifts.filter(
-        (s) => !(s.userId === shift.userId && s.date === shift.date),
-      );
-    } else {
-      const index = this.healthMgmtShifts.findIndex(
-        (s) => s.userId === shift.userId && s.date === shift.date,
-      );
-      if (index >= 0) {
-        this.healthMgmtShifts[index] = { ...shift };
-      } else {
-        this.healthMgmtShifts.push({ ...shift });
+  private departmentPending=new Set<string>();
+  private departmentDeleted={health_mgmt:new Set<string>(),physician:new Set<string>()};
+  private async commitDepartment(module:DepartmentModule,groups:DepartmentGroup[],scope?:{from:string;to:string;expected_rows:{id:string;revision:string}[]}){
+    const identity=dataUserKey(this.currentUser),epoch=this.pageReadEpoch;
+    const keys=groups.map(g=>identity+module+departmentKey(g.personId,g.date));
+    if(keys.some(k=>this.departmentPending.has(k)))throw new Error('這筆班表正在儲存，請稍候。');
+    keys.forEach(k=>this.departmentPending.add(k));
+    try{
+      const {data,error}=await supabase.rpc('save_department_shift_changes',{p_module:module,p_groups:groups,p_scope:scope||null});
+      if(error)throw error;
+      if(!validateDepartmentReceipt(module,groups,data))throw new Error('未取得完整儲存確認，請重新核對班表。');
+      if(identity!==dataUserKey(this.currentUser)||epoch!==this.pageReadEpoch)throw new Error('登入或畫面已變更，請重新讀取確認儲存結果。');
+      if(module==='health_mgmt')this.healthMgmtShifts=mergeDepartmentReceipt(module,this.healthMgmtShifts,groups,data.groups,this.departmentDeleted[module]) as HealthMgmtShift[];
+      else this.doctorShifts=mergeDepartmentReceipt(module,this.doctorShifts,groups,data.groups,this.departmentDeleted[module]) as DoctorShift[];
+      for(const change of data.cloud_changes){
+        const before=change.before;if(!before)continue;
+        const index=this.cloudScheduleEntries.findIndex(entry=>entry.id===before.id);if(index<0)continue;
+        const current=this.cloudScheduleEntries[index];
+        if(JSON.stringify(current.assistantIds||[])!==JSON.stringify(before.assistant_ids||[])||(current.proofreaderUserId||null)!==(before.proofreader_user_id||null))continue;
+        if(!change.after)this.cloudScheduleEntries.splice(index,1);
+        else this.cloudScheduleEntries[index]={...current,assistantIds:change.after.assistant_ids||[],proofreaderUserId:change.after.proofreader_user_id||undefined};
       }
-    }
-    this.notifyListeners();
-
-    // 2. Remote sync
-    try {
-      if (isClearing) {
-        const { error: deleteError } = await supabase
-          .from("health_mgmt_shifts")
-          .delete()
-          .eq("userId", shift.userId)
-          .eq("date", shift.date);
-        if (deleteError) throw deleteError;
-        return;
-      }
-
-      // Prepare DB record with explicit mapping
-      // Pack location into task
-      const packedTask = shift.location
-        ? `${shift.task || ""}@@${shift.location}`
-        : shift.task || null;
-
-      const dbRecord: any = {
-        date: shift.date,
-        station: shift.station,
-        task: packedTask,
-        time: shift.time,
-        userId: shift.userId, // Supabase table uses 'userId' (CamelCase) for this table specifically
-      };
-
-      const { data: existing, error: fetchError } = await supabase
-        .from("health_mgmt_shifts")
-        .select("id")
-        .eq("userId", shift.userId)
-        .eq("date", shift.date);
-
-      if (fetchError) throw fetchError;
-
-      let targetId: string;
-
-      if (existing && existing.length > 0) {
-        targetId = existing[0].id;
-        const { error: updateError } = await supabase
-          .from("health_mgmt_shifts")
-          .update({ ...dbRecord, id: targetId })
-          .eq("id", targetId);
-
-        if (updateError) throw updateError;
-
-        // Cleanup duplicates if any
-        if (existing.length > 1) {
-          const extras = existing.slice(1).map((e) => e.id);
-          await supabase.from("health_mgmt_shifts").delete().in("id", extras);
-        }
-      } else {
-        targetId = generateUUID();
-        const { error: insertError } = await supabase
-          .from("health_mgmt_shifts")
-          .insert({ ...dbRecord, id: targetId });
-
-        if (insertError) throw insertError;
-      }
-
-      // 3. Sync local ID
-      const finalIndex = this.healthMgmtShifts.findIndex(
-        (s) => s.userId === shift.userId && s.date === shift.date,
-      );
-      if (finalIndex >= 0) {
-        this.healthMgmtShifts[finalIndex].id = targetId;
-      }
-    } catch (err) {
-      console.error("[Store] Failed to upsert HM shift:", err);
-      throw err;
-    }
-
-    // 記錄操作日誌
-    const user = this.users.find((u) => u.id === shift.userId);
-    this.logOperation(isClearing ? "clear" : "assign", "health_mgmt", {
-      date: shift.date,
-      personId: shift.userId,
-      personName: user?.name || shift.userId,
-      station: shift.station,
-      location: shift.location,
-      task: shift.task,
-      oldValue: isClearing ? "assigned" : undefined,
-      newValue: isClearing ? "cleared" : shift.station,
-    });
+      this.notifyListeners();
+    }catch(error){throw departmentWriteError(error);}
+    finally{keys.forEach(k=>this.departmentPending.delete(k));}
   }
-
-  async deleteHealthMgmtShift(userId: string, date: string) {
-    this.healthMgmtShifts = this.healthMgmtShifts.filter(
-      (s) => !(s.userId === userId && s.date === date),
-    );
-    this.notifyListeners();
-
-    try {
-      await supabase
-        .from("health_mgmt_shifts")
-        .delete()
-        .eq("userId", userId)
-        .eq("date", date);
-    } catch (err) {
-      console.error("Failed to delete HM shift:", err);
-    }
+  async saveHealthMgmtShifts(shifts:HealthMgmtShift[],reviewed:HealthMgmtShift[]=this.getHealthMgmtShifts()){
+    const groups=shifts.map(shift=>{
+      const before=reviewed.filter(s=>s.userId===shift.userId&&s.date===shift.date);
+      const existing=before.find(s=>s.id===shift.id)||before[0];
+      const clear=!shift.station?.trim()&&!shift.task&&!shift.location;
+      return departmentGroup('health_mgmt',shift.userId,shift.date,before,clear?before.map(s=>({id:s.id,delete:true})):[{id:existing?.id,patch:hmShiftPatch(shift)}]);
+    });
+    await this.commitDepartment('health_mgmt',groups);
+  }
+  async upsertHealthMgmtShift(shift:HealthMgmtShift,reviewed?:HealthMgmtShift[]){
+    const baseline=reviewed||this.getHealthMgmtShifts().filter(s=>s.userId===shift.userId&&s.date===shift.date).map(s=>({...s,revision:shift.revision}));
+    await this.saveHealthMgmtShifts([shift],baseline);
+    this.logOperation(shift.station||shift.task||shift.location?'assign':'clear','health_mgmt',{date:shift.date,personId:shift.userId,personName:this.healthMgmtStaff.find(s=>s.id===shift.userId)?.name||shift.userId,station:shift.station,location:shift.location,task:shift.task});
+  }
+  async deleteHealthMgmtShift(userId:string,date:string,reviewed:HealthMgmtShift[]=this.getHealthMgmtShifts()){
+    const before=reviewed.filter(s=>s.userId===userId&&s.date===date);
+    await this.commitDepartment('health_mgmt',[departmentGroup('health_mgmt',userId,date,before,before.map(s=>({id:s.id,delete:true})))]);
   }
 
   // Leaves
@@ -3791,311 +3719,38 @@ class Store {
     );
   }
 
-  async assignDoctor(
-    doctorId: string,
-    date: string,
-    station: string,
-    workTime?: string,
-    note?: string,
-    location?: string,
-    task?: string,
-  ) {
-    // Remove existing shift for this doctor on this date if any
-    let shift = this.doctorShifts.find(
-      (s) => s.doctorId === doctorId && s.date === date,
-    );
-    const oldStation = shift ? shift.station : undefined;
-
-    let targetId: string;
-
-    if (shift) {
-      targetId = shift.id;
-      shift.station = station;
-      shift.workTime = workTime;
-      shift.note = note;
-      shift.location = location;
-      shift.task = task;
-    } else {
-      targetId = generateUUID();
-      shift = {
-        id: targetId,
-        doctorId,
-        date,
-        station,
-        workTime,
-        note,
-        location,
-        task,
-      };
-      this.doctorShifts.push(shift);
+  async saveDoctorShifts(shifts:DoctorShift[],reviewed:DoctorShift[]=this.getDoctorShifts(),matchDay=false){
+    const map=new Map<string,DepartmentGroup>();
+    for(const shift of shifts){
+      const key=departmentKey(shift.doctorId,shift.date);
+      let group=map.get(key);
+      if(!group){group=departmentGroup('physician',shift.doctorId,shift.date,reviewed,[]);map.set(key,group);}
+      const existing=reviewed.find(s=>s.doctorId===shift.doctorId&&s.date===shift.date&&s.id===shift.id)||(matchDay?reviewed.find(s=>s.doctorId===shift.doctorId&&s.date===shift.date&&!group!.changes.some(c=>c.id===s.id)):undefined);
+      group.changes.push({id:existing?.id,patch:doctorShiftPatch(shift),pair_explanation:shift.station==='婦科'});
     }
-
-    try {
-      // Check for existing records in DB to prevent duplicates on partial fetch
-      const { data: existing, error: fetchError } = await supabase
-        .from("doctor_shifts")
-        .select("id")
-        .eq("doctor_id", doctorId)
-        .eq("date", date);
-
-      if (fetchError) throw fetchError;
-
-      if (existing && existing.length > 0) {
-        targetId = existing[0].id;
-        shift.id = targetId; // Sync local ID
-
-        await supabase
-          .from("doctor_shifts")
-          .update({ station, work_time: workTime, note, location, task })
-          .eq("id", targetId);
-
-        // Clean up duplicates
-        if (existing.length > 1) {
-          const idsToDelete = existing.slice(1).map((e) => e.id);
-          await supabase.from("doctor_shifts").delete().in("id", idsToDelete);
-        }
-      } else {
-        await supabase.from("doctor_shifts").insert({
-          id: targetId,
-          doctor_id: doctorId,
-          date: date,
-          station: station,
-          work_time: workTime,
-          note: note,
-          location: location,
-          task: task,
-        });
-      }
-    } catch (e) {
-      console.warn("Supabase operation failed, using local", e);
-    }
-
-    // Auto-pair Gynecology + Explanation
-    await this.autoPairGynecologyWithExplanation(doctorId, date, station);
-
-    // **影像雲同步**: 智慧連動 - 僅在地點變動或從「影像類任務」換成「非影像任務」時才清除
-    const isStillImaging = this.shouldPreserveCloudSchedule(shift, {
-      station,
-      location,
-      task,
-    });
-    if (oldStation !== undefined && oldStation !== station && !isStillImaging) {
-      // 如果新任務完全不是影像類（例如「行政」或「未分配」），則直接刪除該表記錄以防統計誤差
-      const isNone = !station || station === "未分配" || station === "X";
-      if (isNone) {
-        await this.deleteCloudScheduleEntry(date, doctorId);
-      } else {
-        await this.clearCloudScheduleHelpers(date, doctorId);
-      }
-    }
-
-    // 記錄操作日誌
-    const doctor = this.doctors.find((d) => d.id === doctorId);
-    this.logOperation("assign", "physician", {
-      date,
-      personId: doctorId,
-      personName: doctor?.name || doctorId,
-      station,
-      location,
-      task,
-      oldValue: oldStation,
-      newValue: station,
-    });
-
-    this.notifyListeners();
+    await this.commitDepartment('physician',[...map.values()]);
   }
-
-  // New: Specific method for updating Physicians Schedule (CT, MR, US)
-  // This updates 'scheduled_station' column, leaving 'station' (Manpower Allocation) untouched if possible
-  async assignDoctorSchedule(
-    doctorId: string,
-    date: string,
-    scheduledStation: string,
-    workTime?: string,
-    note?: string,
-    location?: string,
-    task?: string,
-  ) {
-    console.log(
-      `[ASSIGN] ${doctorId} on ${date}: ${scheduledStation} (${location}) ${task ? `task: ${task}` : ""}`,
-    );
-
-    let shift = this.doctorShifts.find(
-      (s) => s.doctorId === doctorId && s.date === date,
-    );
-    const oldScheduledStation = shift ? shift.scheduled_station : undefined;
-
-    let targetId: string;
-
-    if (shift) {
-      targetId = shift.id;
-      shift.scheduled_station = scheduledStation;
-      // Also update other metadata if provided
-      if (workTime !== undefined) shift.workTime = workTime;
-      if (note !== undefined) shift.note = note;
-      if (location !== undefined) shift.location = location;
-      if (task !== undefined) shift.task = task;
-    } else {
-      targetId = generateUUID();
-      shift = {
-        id: targetId,
-        doctorId,
-        date,
-        station: "未分配",
-        scheduled_station: scheduledStation,
-        workTime,
-        note,
-        location,
-        task,
-      };
-      this.doctorShifts.push(shift);
-    }
-
-    try {
-      const { data: existing, error: fetchError } = await supabase
-        .from("doctor_shifts")
-        .select("id")
-        .eq("doctor_id", doctorId)
-        .eq("date", date);
-
-      if (fetchError) throw fetchError;
-
-      if (existing && existing.length > 0) {
-        targetId = existing[0].id;
-        shift.id = targetId;
-
-        const dbUpdates: any = { scheduled_station: scheduledStation };
-        if (workTime !== undefined) dbUpdates.work_time = workTime;
-        if (note !== undefined) dbUpdates.note = note;
-        if (location !== undefined) dbUpdates.location = location;
-        if (task !== undefined) dbUpdates.task = task;
-
-        const { error: updateError } = await supabase
-          .from("doctor_shifts")
-          .update(dbUpdates)
-          .eq("id", targetId);
-
-        if (updateError) {
-          console.error("[Store] Update Error:", updateError);
-          alert(`儲存失敗: ${updateError.message}\n請確認已執行 SQL 腳本`);
-        }
-
-        if (existing.length > 1) {
-          const idsToDelete = existing.slice(1).map((e) => e.id);
-          await supabase.from("doctor_shifts").delete().in("id", idsToDelete);
-        }
-      } else {
-        const { error: insertError } = await supabase
-          .from("doctor_shifts")
-          .insert({
-            id: targetId,
-            doctor_id: doctorId,
-            date: date,
-            station: shift.station,
-            scheduled_station: scheduledStation,
-            work_time: workTime,
-            note: note,
-            location: location,
-            task: task,
-            is_auto_generated: false,
-          });
-
-        if (insertError) {
-          console.error("[Store] Insert Error:", insertError);
-          alert(`新增失敗: ${insertError.message}\n請確認已執行 SQL 腳本`);
-        }
-      }
-    } catch (e) {
-      console.warn("Supabase operation failed, using local", e);
-    }
-
-    // **影像雲同步**: 智慧連動 - 僅在地點變動或任務性質改變時才清除
-    const isStillImaging = this.shouldPreserveCloudSchedule(shift, {
-      scheduled_station: scheduledStation,
-      location,
-      task,
-    });
-    if (
-      oldScheduledStation !== undefined &&
-      oldScheduledStation !== scheduledStation &&
-      !isStillImaging
-    ) {
-      // 如果新任務完全不是影像類（例如「行政」或「未分配」），則直接刪除該表記錄以防統計誤差
-      const isNone =
-        !scheduledStation ||
-        scheduledStation === "未分配" ||
-        scheduledStation === "X";
-      if (isNone) {
-        await this.deleteCloudScheduleEntry(date, doctorId);
-      } else {
-        await this.clearCloudScheduleHelpers(date, doctorId);
-      }
-    }
-
-    // 記錄操作日誌
-    const doctor = this.doctors.find((d) => d.id === doctorId);
-    this.logOperation("assign", "physician", {
-      date,
-      personId: doctorId,
-      personName: doctor?.name || doctorId,
-      station: scheduledStation,
-      location,
-      task,
-      oldValue: oldScheduledStation,
-      newValue: scheduledStation,
-    });
-
-    this.notifyListeners();
+  async assignDoctor(doctorId:string,date:string,station:string,workTime?:string,note?:string,location?:string,task?:string,reviewed:DoctorShift[]=this.getDoctorShifts()){
+    const before=reviewed.filter(s=>s.doctorId===doctorId&&s.date===date),existing=before[0];
+    const patch=doctorShiftPatch({station,workTime,note,location,task});
+    await this.commitDepartment('physician',[departmentGroup('physician',doctorId,date,before,[{id:existing?.id,patch,pair_explanation:station==='婦科'}])]);
+    this.logOperation('assign','physician',{date,personId:doctorId,personName:this.doctors.find(d=>d.id===doctorId)?.name||doctorId,oldValue:existing?.station,newValue:station,station,location,task});
   }
-
-  async removeDoctorFromStation(doctorId: string, date: string) {
-    const shift = this.doctorShifts.find(
-      (s) => s.doctorId === doctorId && s.date === date,
-    );
-    if (shift) {
-      this.doctorShifts = this.doctorShifts.filter((s) => s.id !== shift.id);
-      await supabase.from("doctor_shifts").delete().eq("id", shift.id);
-      // **影像雲同步**: 醫師完全被移除，直接刪除影像雲班表的該日記號
-      await this.deleteCloudScheduleEntry(date, doctorId);
-      this.notifyListeners();
-    }
+  async assignDoctorSchedule(doctorId:string,date:string,scheduledStation:string,workTime?:string,note?:string,location?:string,task?:string,reviewed:DoctorShift[]=this.getDoctorShifts()){
+    const before=reviewed.filter(s=>s.doctorId===doctorId&&s.date===date),existing=before[0];
+    const patch=doctorShiftPatch({scheduled_station:scheduledStation,workTime,note,location,task,...(!existing?{station:'未分配'}:{})});
+    await this.commitDepartment('physician',[departmentGroup('physician',doctorId,date,before,[{id:existing?.id,patch}])]);
+    this.logOperation('assign','physician',{date,personId:doctorId,station:scheduledStation,personName:this.doctors.find(d=>d.id===doctorId)?.name||doctorId,oldValue:existing?.scheduled_station,newValue:scheduledStation,location,task});
   }
-
-  async cycleExplanationTaskType(shiftId: string) {
-    const shift = this.doctorShifts.find((s) => s.id === shiftId);
-    if (shift) {
-      // Cycle through: null -> 'with_task' -> 'standalone' -> null
-      if (!shift.explanationTaskType) {
-        shift.explanationTaskType = "with_task";
-      } else if (shift.explanationTaskType === "with_task") {
-        shift.explanationTaskType = "standalone";
-      } else {
-        shift.explanationTaskType = undefined;
-      }
-
-      const { data, error } = await supabase
-        .from("doctor_shifts")
-        .update({
-          explanation_task_type: shift.explanationTaskType || null,
-        })
-        .eq("id", shift.id)
-        .select();
-
-      if (error) {
-        console.error("Error updating explanation_task_type:", error);
-        alert("儲存失敗，請檢查網路或是權限：" + error.message);
-        // Revert local change if needed, but for now just alerting is enough
-      } else {
-        console.log("Success updating explanation_task_type:", data);
-        if (data.length === 0) {
-          console.warn(
-            "Update successful but NO ROWS modified. ID mismatch?",
-            shift.id,
-          );
-        }
-      }
-      this.notifyListeners();
-    }
+  async removeDoctorFromStation(doctorId:string,date:string,reviewed:DoctorShift[]=this.getDoctorShifts()){
+    const before=reviewed.filter(s=>s.doctorId===doctorId&&s.date===date);
+    if(!before.length)return;
+    await this.commitDepartment('physician',[departmentGroup('physician',doctorId,date,before,[{id:before[0].id,delete:true}])]);
+  }
+  async cycleExplanationTaskType(shiftId:string,reviewed:DoctorShift[]=this.getDoctorShifts()){
+    const shift=reviewed.find(s=>s.id===shiftId);if(!shift)return;
+    const next=shift.explanationTaskType==='with_task'?'standalone':shift.explanationTaskType==='standalone'?null:'with_task';
+    await this.commitDepartment('physician',[departmentGroup('physician',shift.doctorId,shift.date,reviewed,[{id:shift.id,patch:{explanation_task_type:next}}])]);
   }
 
   // Check if a specific month is locked (YYYY-MM)
@@ -4160,55 +3815,6 @@ class Store {
    * Auto-pair Gynecology + Explanation shifts
    * When a non-part-time doctor is assigned to "婦科", automatically add "解說" shift
    */
-  private async autoPairGynecologyWithExplanation(
-    doctorId: string,
-    date: string,
-    station: string,
-  ) {
-    // Only pair if station is "婦科"
-    if (station !== "婦科") return;
-
-    // Check if doctor is part-time
-    const doctor = this.doctors.find((d) => d.id === doctorId);
-    if (!doctor || doctor.isPartTime) return;
-
-    // Check if explanation shift already exists for this doctor on this date
-    const existingExplanationShift = this.doctorShifts.find(
-      (s) => s.doctorId === doctorId && s.date === date && s.station === "解說",
-    );
-
-    if (existingExplanationShift) {
-      // Already has explanation shift, no need to add
-      return;
-    }
-
-    // Add explanation shift
-    const explanationShift: DoctorShift = {
-      id: generateUUID(),
-      doctorId,
-      date,
-      station: "解說",
-      location: "", // Use same location as gynecology shift if needed
-      isAutoGenerated: true,
-    };
-
-    this.doctorShifts.push(explanationShift);
-
-    // Persist to database
-    try {
-      await supabase.from("doctor_shifts").insert({
-        id: explanationShift.id,
-        doctorId: explanationShift.doctorId,
-        date: explanationShift.date,
-        station: explanationShift.station,
-        location: explanationShift.location,
-        is_auto_generated: true,
-      });
-    } catch (e) {
-      console.warn("Failed to persist auto-paired explanation shift", e);
-    }
-  }
-
   async resortDoctorsBySpecialty() {
     // Use custom specialty order from settings
     const specialtyOrder = this.settings.doctorSpecialties || [
@@ -4256,50 +3862,11 @@ class Store {
     return true;
   }
 
-  async clearDoctorShifts(startDate: string, endDate: string) {
-    console.log(
-      `[CLEAR] Deleting doctor shifts from ${startDate} to ${endDate}`,
-    );
-
-    // Optimistic
-    this.doctorShifts = this.doctorShifts.filter(
-      (s) => s.date < startDate || s.date > endDate,
-    );
-    this.cloudScheduleEntries = this.cloudScheduleEntries.filter(
-      (e) => e.date < startDate || e.date > endDate,
-    );
-    this.notifyListeners();
-
-    try {
-      // Delete associated shifts
-      const { error: e1 } = await supabase
-        .from("doctor_shifts")
-        .delete()
-        .gte("date", startDate)
-        .lte("date", endDate);
-
-      // Delete associated cloud schedule entries
-      const { error: e2 } = await supabase
-        .from("cloud_schedule_entries")
-        .delete()
-        .gte("date", startDate)
-        .lte("date", endDate);
-
-      if (e1) console.error("Failed to clear doctor shifts:", e1);
-      if (e2) console.error("Failed to clear cloud schedule entries:", e2);
-    } catch (e) {
-      console.error("Failed to clear data range:", e);
-    }
-
-    // 記錄操作日誌
-    const affectedShifts = this.doctorShifts.filter(
-      (s) => s.date >= startDate && s.date <= endDate,
-    );
-    this.logOperation("clear", "physician", {
-      dateRange: { start: startDate, end: endDate },
-      affectedCount: affectedShifts.length,
-      note: "清空醫師排班資料",
-    });
+  async clearDoctorShifts(startDate:string,endDate:string,reviewed:DoctorShift[]=this.getDoctorShifts()){
+    const rows=reviewed.filter(s=>s.date>=startDate&&s.date<=endDate);
+    const groups=[...new Set(rows.map(s=>departmentKey(s.doctorId,s.date)))].map(key=>{const [personId,date]=JSON.parse(key);const before=rows.filter(s=>s.doctorId===personId&&s.date===date);return departmentGroup('physician',personId,date,before,before.map(s=>({id:s.id,delete:true})));});
+    await this.commitDepartment('physician',groups,{from:startDate,to:endDate,expected_rows:rows.map(s=>{if(!s.revision)throw new Error('缺少班表版本，請重新讀取。');return {id:s.id,revision:s.revision};})});
+    this.logOperation('clear','physician',{dateRange:{start:startDate,end:endDate},affectedCount:rows.length,note:'整批版本核對後清除'});
   }
 
   async autoScheduleDoctors(
@@ -4327,6 +3894,7 @@ class Store {
     // Safe bet: Clear all doctor shifts in range? Or maybe just overlapping ones?
     // Let's try to be smart: Fill gaps.
 
+    const reviewed=this.getDoctorShifts();
     const stationsToSchedule = this.settings.doctorStations || [];
 
     // Count existing shifts for this month to respect targets.
@@ -4498,56 +4066,7 @@ class Store {
       }
     }
 
-    // Commit
-    if (assignments.length > 0 && commit) {
-      this.doctorShifts.push(...assignments);
-      try {
-        // Batch insert - only include fields that exist in DB
-        const { error } = await supabase.from("doctor_shifts").insert(
-          assignments.map((a) => {
-            const record: any = {
-              id: a.id,
-              doctor_id: a.doctorId, // Standardized
-              date: a.date,
-              station: a.station,
-              is_auto_generated: a.isAutoGenerated || false,
-              work_time: a.workTime || null,
-            };
-            // Add optional fields if they exist
-            if (a.location) {
-              record.location = a.location;
-            }
-            if (a.explanationTaskType) {
-              record.explanation_task_type = a.explanationTaskType;
-            }
-            if (a.scheduled_station) {
-              record.scheduled_station = a.scheduled_station;
-            }
-            return record;
-          }),
-        );
-        if (error) {
-          console.error("Auto save failed", error);
-          // Continue with local-only mode if save fails
-        }
-      } catch (e) {
-        console.warn("Local save only", e);
-      }
-
-      this.notifyListeners();
-    }
-
-    // Auto-pair Gynecology + Explanation shifts
-    console.log("[Auto] Checking for gynecology-explanation pairing...");
-    if (commit) {
-      for (const assignment of assignments) {
-        await this.autoPairGynecologyWithExplanation(
-          assignment.doctorId,
-          assignment.date,
-          assignment.station,
-        );
-      }
-    }
+    if(assignments.length>0&&commit)await this.saveDoctorShifts(assignments,reviewed,true);
 
     // 記錄操作日誌
     this.logOperation("auto_schedule", "physician", {
