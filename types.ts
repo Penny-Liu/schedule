@@ -214,6 +214,7 @@ export const SPECIAL_ROLES = {
 };
 
 export interface Shift {
+  revision?: string; // Server-issued optimistic concurrency token.
   id: string;
   userId: string;
   date: string; // ISO Date string YYYY-MM-DD
@@ -267,6 +268,7 @@ export enum LeaveStatus {
 }
 
 export interface LeaveRequest {
+  revision?: string;
   preLeavePriority?: number | null; // Supervisor-entered lottery order; annotation only.
   id: string;
   userId: string;
