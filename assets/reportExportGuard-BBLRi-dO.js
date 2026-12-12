@@ -1,0 +1,1 @@
+function n(r,o,t){if(o)throw new Error(`資料尚未完整，暫停匯出：${o}`);if(!r)throw new Error("統計期間資料尚未完整讀取，請完成讀取後再匯出或複製。");const e=t();return()=>{if(t()!==e)throw new Error("匯出期間資料或統計範圍已變動，已取消匯出。請核對畫面後重新操作。")}}const i=r=>`資料讀取確認：${new Date(r).toLocaleString("zh-TW",{timeZone:"Asia/Taipei",hour12:!1})}`;export{n as b,i as r};
