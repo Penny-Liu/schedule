@@ -13,6 +13,7 @@ export function pageRealtimeTables(user:User,page:string){
  if(plan.meeting)tables.add('meeting_room_bookings');
  if(plan.gene)tables.add('gene_appointments');
  if(plan.cloud)tables.add('cloud_schedule_entries');
+ if(plan.workloads)tables.add('statistics_source_notifications');
  const admin=[UserRole.SYSTEM_ADMIN,UserRole.SUPERVISOR].includes(user.role),permissions=user.permissions||[];
  if(page==='administrative_schedule'&&(admin||permissions.includes(P.VIEW_ADMINISTRATIVE))||page==='gene_schedule'&&(admin||permissions.includes(P.VIEW_GENE_SCHEDULE))){tables.add('administrative_staff');tables.add('administrative_shifts');}
  return [...tables].sort();

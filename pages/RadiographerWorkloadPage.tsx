@@ -321,6 +321,11 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
   const [trialWorkloadReady, setTrialWorkloadReady] = useState(false);
   const [reportRead,setReportRead]=useState({key:'',checkedAt:'',error:''});
   const reportScopeRef=useRef('');
+  const workloadEditRef=useRef(false);workloadEditRef.current=isEditing;
+  const weightDraftRef=useRef(false);
+  useEffect(()=>{if(!isEditing&&db.isStatisticsSourceRefreshPending()&&db.getPageRecoveryStatus().blocked)void db.requestPageRecovery('manual');},[isEditing]);
+  const settingsWeightRef=useRef(JSON.stringify(db.settings.radiographerWorkloadWeights||{}));
+  const settingsGroupRef=useRef(JSON.stringify([(db.settings as any).radiographerGroups||[],(db.settings as any).radiographerGroupAssignments||{}]));
   const [savedTeachingAllocations, setSavedTeachingAllocations] = useState<
     RadiographerTeachingAllocation[]
   >([]);
@@ -569,11 +574,15 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
         if(!active||epoch!==db.getPageReadEpoch())return;setCycleDailyData(daily);setSavedTeachingAllocations(teaching);setTrialWorkloadReady(true);setReportRead({key:dailyWorkloadScopeKey,checkedAt:new Date().toISOString(),error:""});setCycleDailyDataDebug(`Success: fetched ${daily.length} rows, range: ${minDate} to ${maxDate}`);
       }).catch(error=>{if(active&&epoch===db.getPageReadEpoch()){setCycleDailyDataDebug(`Error: ${error.message}, range: ${minDate} to ${maxDate}`);setTrialWorkloadReady(false);setReportRead({key:"",checkedAt:"",error:error.message||"讀取失敗"});throw error;}}).finally(()=>{if(pendingEpoch===epoch)pending=null;});return pending;
     };
-    void load().catch(()=>{});const unregister=db.registerPageRefresher(load);return()=>{active=false;unregister();};
+    void load().catch(()=>{});const unregister=db.registerPageRefresher(load,()=>!workloadEditRef.current);return()=>{active=false;unregister();};
   },[dailyWorkloadScopeKey,refreshCycleDailyDataTrigger]);
 
   useEffect(() => {
     const refreshData = () => {
+      const weightSignature=JSON.stringify(db.settings.radiographerWorkloadWeights||{});
+      if(weightSignature!==settingsWeightRef.current&&!weightDraftRef.current){settingsWeightRef.current=weightSignature;setWeights({...defaultWorkloadWeights,...db.settings.radiographerWorkloadWeights});}
+      const groupSignature=JSON.stringify([(db.settings as any).radiographerGroups||[],(db.settings as any).radiographerGroupAssignments||{}]);
+      if(groupSignature!==settingsGroupRef.current){settingsGroupRef.current=groupSignature;setGroups((db.settings as any).radiographerGroups||[]);setGroupAssignments((db.settings as any).radiographerGroupAssignments||{});}
       setRadiographers(
         db
           .getUsers()
@@ -1517,6 +1526,7 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
   };
 
   const handleWeightChange = (field: WorkloadFieldKey, value: string) => {
+    weightDraftRef.current=true;
     setWeights((prev) => ({
       ...prev,
       [field]: parseFloat(value) || 0,
@@ -1911,7 +1921,7 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
   ]);
 
   reportScopeRef.current=JSON.stringify([dailyWorkloadScopeKey,reportRead,includeEstimation,weights,groupAssignments,manualReportOrder,editingData,lineText,cycleDailyData,savedTeachingAllocations]);
-  const captureReport=()=>beginReportExport(trialWorkloadReady&&reportRead.key===dailyWorkloadScopeKey&&!db.getPageRecoveryStatus().refreshing,reportRead.error||db.getPageRecoveryStatus().error,()=>reportScopeRef.current+db.getStatisticsExportToken('radiographer'));
+  const captureReport=()=>beginReportExport(!db.isStatisticsSourceRefreshPending()&&trialWorkloadReady&&reportRead.key===dailyWorkloadScopeKey&&!db.getPageRecoveryStatus().refreshing,reportRead.error||db.getPageRecoveryStatus().error,()=>reportScopeRef.current+db.getStatisticsExportToken('radiographer'));
   const handleLineCopy = async () => {
     try {const check=captureReport();check();await navigator.clipboard.writeText(`${lineText}\n\n統計期間：${selectedDate||`${generalDates[0]}～${generalDates.at(-1)}`}\n${reportReadLabel(reportRead.checkedAt)}`);setLineCopied(true);setTimeout(()=>setLineCopied(false),2500);}
     catch(error){alert(error instanceof Error?error.message:'複製失敗，請重試。');}
@@ -1922,6 +1932,7 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
     try {
       db.settings.radiographerWorkloadWeights = { ...weights };
       await db.saveSettings();
+      weightDraftRef.current=false;settingsWeightRef.current=JSON.stringify(weights);
       alert("💾 權重已儲存！");
     } catch (e) {
       console.error("Failed to save workload weights", e);
@@ -3400,13 +3411,14 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
 
 
 
+  const reportSourceError=reportRead.error||(db.isStatisticsSourceRefreshPending()?db.getPageRecoveryStatus().error:'');
   const traceRow=traceSelection?workloadData.find((row:any)=>row.name===traceSelection.name):undefined;
   return (
     <div className="h-full flex flex-col bg-slate-50 relative z-20">
-      {traceRow&&traceSelection&&<WorkloadTraceDialog key={traceSelection.name} tab={traceSelection.tab} field={traceSelection.field} onTab={tab=>setTraceSelection({...traceSelection,tab,field:undefined})} onClose={()=>setTraceSelection(null)} labels={Object.fromEntries(workloadFieldMeta.map(f=>[f.key,f.label]))} model={{name:traceRow.name,from:traceRow.calculationFrom,to:traceRow.calculationTo,days:traceRow.calculationDays||[],teaching:traceRow.calculationTeaching||[],units:workloadUnitBreakdown(traceRow,[...onsiteFieldKeys,...remoteFieldKeys],weights),teachingTotals:workloadFieldMeta.filter(f=>f.key.endsWith('Teaching')).map(f=>({field:f.key,amount:traceRow[f.key]||0})),workDays:traceRow.workDays,workedDaysSoFar:traceRow.workedDaysSoFar,cutoff:estimationStartDate,includeEstimation,estimated:(traceRow.estOnsiteUnits||0)+(traceRow.estRemoteUnits||0),ready:trialWorkloadReady&&reportRead.key===dailyWorkloadScopeKey,readAt:reportRead.checkedAt,singleDate:!!selectedDate}}/>}
-      <div role={reportRead.error?'alert':'status'} className={`shrink-0 px-4 py-2 text-xs ${reportRead.error?'bg-red-50 text-red-700':'bg-slate-100 text-slate-600'}`}>
-        統計期間：{generalDates[0]} ～ {generalDates.at(-1)}（含個人跨月週期與報告區間）｜{reportRead.error?`資料未完整：${reportRead.error}`:reportRead.key===dailyWorkloadScopeKey?reportReadLabel(reportRead.checkedAt):'資料讀取中，暫停匯出／複製'}
-        <button type="button" className="ml-3 underline" onClick={()=>setRefreshCycleDailyDataTrigger(v=>v+1)}>重新核對</button>
+      {traceRow&&traceSelection&&<WorkloadTraceDialog key={traceSelection.name} tab={traceSelection.tab} field={traceSelection.field} onTab={tab=>setTraceSelection({...traceSelection,tab,field:undefined})} onClose={()=>setTraceSelection(null)} labels={Object.fromEntries(workloadFieldMeta.map(f=>[f.key,f.label]))} model={{name:traceRow.name,from:traceRow.calculationFrom,to:traceRow.calculationTo,days:traceRow.calculationDays||[],teaching:traceRow.calculationTeaching||[],units:workloadUnitBreakdown(traceRow,[...onsiteFieldKeys,...remoteFieldKeys],weights),teachingTotals:workloadFieldMeta.filter(f=>f.key.endsWith('Teaching')).map(f=>({field:f.key,amount:traceRow[f.key]||0})),workDays:traceRow.workDays,workedDaysSoFar:traceRow.workedDaysSoFar,cutoff:estimationStartDate,includeEstimation,estimated:(traceRow.estOnsiteUnits||0)+(traceRow.estRemoteUnits||0),ready:!db.isStatisticsSourceRefreshPending()&&trialWorkloadReady&&reportRead.key===dailyWorkloadScopeKey,readAt:reportRead.checkedAt,singleDate:!!selectedDate}}/>}
+      <div role={reportSourceError?'alert':'status'} className={`shrink-0 px-4 py-2 text-xs ${reportSourceError?'bg-red-50 text-red-700':'bg-slate-100 text-slate-600'}`}>
+        統計期間：{generalDates[0]} ～ {generalDates.at(-1)}（含個人跨月週期與報告區間）｜{reportSourceError?`資料未完整：${reportSourceError}`:db.isStatisticsSourceRefreshPending()?'來源已更新，正在自動核對…':reportRead.key===dailyWorkloadScopeKey?reportReadLabel(reportRead.checkedAt):'資料讀取中，暫停匯出／複製'}
+        <button type="button" className="ml-3 underline" onClick={()=>void db.requestPageRecovery("manual")}>重新核對</button>
         <span className="ml-2">此為 App 讀取狀態，不代表每一天上游檢查量皆已同步。</span>
       </div>
       <div className="flex-none px-4 py-3 md:px-6 md:py-4 bg-white border-b border-slate-200 shadow-sm">

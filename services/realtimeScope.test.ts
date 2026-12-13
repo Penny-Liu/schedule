@@ -17,3 +17,9 @@ describe('page-specific realtime tables',()=>{
   expect(pageRealtimeTables({...viewer,permissions:[PERMISSIONS.VIEW_ADMINISTRATIVE]},'administrative_schedule')).toContain('administrative_shifts');
  });
 });
+
+it('subscribes only statistics-capable pages to compact source notices, not raw workload records',()=>{
+ for(const page of ['statistics','skill_dashboard'])expect(pageRealtimeTables(admin,page)).toContain('statistics_source_notifications');
+ for(const page of ['dashboard','leave','health_mgmt','physician_schedule'])expect(pageRealtimeTables(admin,page)).not.toContain('statistics_source_notifications');
+ for(const page of ['statistics','skill_dashboard'])for(const table of ['radiographer_daily_workload','radiographer_workload','radiographer_teaching_allocations'])expect(pageRealtimeTables(admin,page)).not.toContain(table);
+});
