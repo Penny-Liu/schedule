@@ -28,3 +28,6 @@ dist-ssr
 .env.*
 !.env.example
 salesforce-daily-stats.config.json
+
+# Checkout-local Vite dependency cache
+.vite-cache/

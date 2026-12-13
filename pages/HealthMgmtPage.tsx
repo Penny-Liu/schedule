@@ -1,3 +1,4 @@
+import {hmGroupStyle} from "../components/healthMgmt/healthMgmtStyles";
 import {beginReportExport,reportReadLabel} from "../services/reportExportGuard";
 import ScheduleWriteError from "../components/shared/ScheduleWriteError";
 import ScheduleReadStatus from "../components/shared/ScheduleReadStatus";
@@ -1829,7 +1830,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
   }, [shifts, healthMgmtStaff, adminLocationView, currentUserLocation]);
 
   return (
-    <div className="p-1 md:p-2 w-full h-full flex flex-col overflow-hidden bg-slate-50">
+    <div className="p-2 md:p-3 w-full h-full flex flex-col overflow-hidden bg-slate-50">
       <ScheduleWriteError error={scheduleWriteError} onClose={()=>setScheduleWriteError("")} onReload={()=>void db.requestPageRecovery("manual").then(()=>{if(!db.getPageRecoveryStatus().error)setScheduleWriteError("");})}/>
       <ConfirmModal
         isOpen={!!deleteTargetId}
@@ -1841,7 +1842,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
         confirmColor="red"
       />
 
-      <div className="mb-2 flex flex-col md:flex-row md:items-center justify-between gap-2">
+      <div className="mb-3 flex flex-col xl:flex-row xl:items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-3 py-3 shadow-sm">
         <div>
           <h2 className="text-base md:text-xl font-bold text-gray-800 flex items-center gap-1.5 md:gap-2">
             <LayoutDashboard className="text-teal-600" size={24} />
@@ -1878,14 +1879,14 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
           </h2>
         </div>
 
-        <div className="flex bg-gray-100 p-1 rounded-xl w-fit">
+        <div className="flex max-w-full flex-wrap gap-1 bg-slate-100/70 p-1 rounded-lg w-fit">
           {/* Desktop: text + icon; Mobile: icon + ultra-short label */}
           {section==="schedule"&&(          <button
             onClick={() => setActiveTab("schedule")}
             className={
               "px-2 md:px-4 py-2 rounded-lg text-xs md:text-sm font-bold transition-all flex items-center gap-1 md:gap-2 " +
               (activeTab === "schedule"
-                ? "bg-white text-teal-700 shadow-sm"
+                ? "bg-white text-teal-800 shadow-sm ring-1 ring-slate-200"
                 : "text-gray-500 hover:text-gray-700")
             }
             title="健管排班總覽"
@@ -1899,7 +1900,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
             className={
               "px-2 md:px-4 py-2 rounded-lg text-xs md:text-sm font-bold transition-all flex items-center gap-1 md:gap-2 " +
               (activeTab === "today"
-                ? "bg-white text-teal-700 shadow-sm"
+                ? "bg-white text-teal-800 shadow-sm ring-1 ring-slate-200"
                 : "text-gray-500 hover:text-gray-700")
             }
             title="今日崗位"
@@ -1913,7 +1914,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
             className={
               "px-2 md:px-4 py-2 rounded-lg text-xs md:text-sm font-bold transition-all flex items-center gap-1 md:gap-2 " +
               (activeTab === "stats"
-                ? "bg-white text-teal-700 shadow-sm"
+                ? "bg-white text-teal-800 shadow-sm ring-1 ring-slate-200"
                 : "text-gray-500 hover:text-gray-700")
             }
             title="健管統計數據"
@@ -1927,7 +1928,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
             className={
               "px-2 md:px-4 py-2 rounded-lg text-xs md:text-sm font-bold transition-all flex items-center gap-1 md:gap-2 " +
               (activeTab === "station"
-                ? "bg-white text-teal-700 shadow-sm"
+                ? "bg-white text-teal-800 shadow-sm ring-1 ring-slate-200"
                 : "text-gray-500 hover:text-gray-700")
             }
             title="崗位總覽"
@@ -1941,7 +1942,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
             className={
               "px-2 md:px-4 py-2 rounded-lg text-xs md:text-sm font-bold transition-all flex items-center gap-1 md:gap-2 " +
               (activeTab === "staff"
-                ? "bg-white text-teal-700 shadow-sm"
+                ? "bg-white text-teal-800 shadow-sm ring-1 ring-slate-200"
                 : "text-gray-500 hover:text-gray-700")
             }
             title="健管人員管理"
@@ -1950,14 +1951,14 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
             <span className="hidden md:inline">健管人員管理</span>
             <span className="md:hidden text-[10px]">人員</span>
           </button>)}
-          {section==="statistics"&&<button type="button" onClick={()=>setActiveTab("cycles")} className={`px-3 py-2 rounded-lg text-sm font-bold ${activeTab==="cycles"?"bg-white text-teal-700 shadow-sm":"text-gray-500"}`}>個人週期</button>}
+          {section==="statistics"&&<button type="button" onClick={()=>setActiveTab("cycles")} className={`px-3 py-2 rounded-lg text-sm font-bold ${activeTab==="cycles"?"bg-white text-teal-800 shadow-sm ring-1 ring-slate-200":"text-gray-500"}`}>個人週期</button>}
 
           {section==="schedule"&&(          <button
             onClick={() => setActiveTab("anesthesia")}
             className={
               "px-2 md:px-4 py-2 rounded-lg text-xs md:text-sm font-bold transition-all flex items-center gap-1 md:gap-2 " +
               (activeTab === "anesthesia"
-                ? "bg-white text-teal-700 shadow-sm"
+                ? "bg-white text-teal-800 shadow-sm ring-1 ring-slate-200"
                 : "text-gray-500 hover:text-gray-700")
             }
             title="麻護排班"
@@ -2603,7 +2604,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
         ) : activeTab === "schedule" ? (
           <div className="flex flex-col relative w-full h-full overflow-hidden">
             {/* ── Fixed Top Controls & Stats ── */}
-            <div className="flex-none bg-white z-[100] border-b border-slate-200 shadow-sm px-1 pb-2">
+            <div className="flex-none bg-white z-[100] border border-slate-200 rounded-xl shadow-sm px-1 pb-2">
               {/* Row 1: All controls in one compact line */}
               <div className="flex items-center gap-2 px-3 py-2 flex-wrap">
                 {/* Cycle selector dropdown */}
@@ -2880,8 +2881,8 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                         className={`flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-black transition-all cursor-help ${
                           isHeader
                             ? cnt > 0
-                              ? "bg-white text-teal-700 shadow-sm"
-                              : "bg-white/20 text-white/40"
+                              ? "bg-white text-teal-800 shadow-sm ring-1 ring-slate-200"
+                              : "bg-teal-50 text-slate-400"
                             : cnt > 0
                               ? key === "A"
                                 ? "bg-rose-50 text-rose-600 shadow-sm border border-rose-100"
@@ -2903,7 +2904,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
               return (
                 <div className="border border-teal-100 rounded-xl mt-2 overflow-hidden bg-white shadow-sm">
                   {/* Header row: date navigation */}
-                  <div className="bg-gradient-to-r from-teal-600 to-teal-500 px-4 py-2 flex items-center justify-between">
+                  <div className="bg-teal-50 border-b border-teal-100 px-4 py-2 flex items-center justify-between">
                     <div className="flex items-center gap-2">
                       <button
                         onClick={() => {
@@ -2911,16 +2912,16 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                           d.setDate(d.getDate() - 1);
                           setStatsViewDate(toLocalISOString(d));
                         }}
-                        className="p-1 rounded-full hover:bg-white/20 text-white transition-colors"
+                        className="p-1 rounded-full hover:bg-teal-100 text-teal-700 transition-colors"
                       >
                         <ChevronLeft size={16} />
                       </button>
                       <div className="flex items-center gap-1.5 md:gap-2 whitespace-nowrap">
-                        <span className="text-white font-black text-sm leading-none">
+                        <span className="text-teal-900 font-black text-sm leading-none">
                           {svDate.getMonth() + 1}/{svDate.getDate()}
                         </span>
                         <span
-                          className={`text-[11px] md:text-xs font-bold leading-none ${isStatsToday ? "text-teal-100" : "text-teal-200"}`}
+                          className={`text-[11px] md:text-xs font-bold leading-none ${isStatsToday ? "text-teal-700" : "text-slate-500"}`}
                         >
                           (
                           {
@@ -2931,7 +2932,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                           )
                         </span>
                         {isStatsToday && (
-                          <span className="text-[11px] md:text-xs font-black text-white bg-white/20 px-1.5 md:px-2 py-0.5 rounded-full leading-none">
+                          <span className="text-[11px] md:text-xs font-black text-teal-800 bg-teal-100 px-1.5 md:px-2 py-0.5 rounded-full leading-none">
                             今
                           </span>
                         )}
@@ -2942,7 +2943,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                           d.setDate(d.getDate() + 1);
                           setStatsViewDate(toLocalISOString(d));
                         }}
-                        className="p-1 rounded-full hover:bg-white/20 text-white transition-colors"
+                        className="p-1 rounded-full hover:bg-teal-100 text-teal-700 transition-colors"
                       >
                         <ChevronRight size={16} />
                       </button>
@@ -2963,7 +2964,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                         currentUserLocation === "北投") && (
                         <div className="flex items-center gap-1.5">
                           {currentUserLocation === "全部" && (
-                            <span className="text-[10px] text-white/70 font-black ml-1.5">
+                            <span className="text-[10px] text-teal-700 font-black ml-1.5">
                               北投:
                             </span>
                           )}
@@ -2974,7 +2975,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                         currentUserLocation === "大直") && (
                         <div className="flex items-center gap-1.5">
                           {currentUserLocation === "全部" && (
-                            <span className="text-[10px] text-white/70 font-black ml-1.5">
+                            <span className="text-[10px] text-teal-700 font-black ml-1.5">
                               大直:
                             </span>
                           )}
@@ -3155,15 +3156,16 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
             })()}
 
             {/* ── Scrollable Table Area ── */}
-            <div className="flex-1 overflow-auto w-full pr-1 pb-20 custom-scrollbar">
-              <div className="bg-white rounded-xl border border-gray-200 shadow-sm inline-block min-w-full mt-2">
-                <table className="text-sm border-collapse w-auto">
+            <div className="flex-1 min-h-0 overflow-auto w-full pb-20 custom-scrollbar">
+              <div className="bg-white rounded-xl border border-slate-200 shadow-sm min-w-full mt-3 isolate">
+                <table aria-label="健管人員排班表" className="text-sm border-collapse table-fixed w-full" style={{minWidth:104+dateRange.length*68}}>
+                  <colgroup><col style={{width:104}}/>{dateRange.map(date=><col key={date}/>)}</colgroup>
                   <thead className="sticky top-0 z-[80]">
                     <tr className="bg-slate-50 border-b border-slate-200">
-                      <th className="p-3 text-left font-bold text-slate-600 w-[72px] md:w-28 sticky left-0 top-0 bg-slate-50 z-[60] border-r border-slate-200 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.1)]">
+                      <th className="px-3 py-3 text-left font-bold text-slate-600 sticky left-0 top-0 bg-slate-50 z-[60] border-r border-slate-200 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]">
                         人員
                         <br />
-                        <span className="text-[9px]">(天數)</span>
+                        <span className="text-[10px] font-normal text-slate-400">(天數)</span>
                       </th>
                       {dateRange.map((date) => {
                         const d = new Date(date);
@@ -3180,7 +3182,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                           <th
                             key={date}
                             className={
-                              "px-0.5 py-0.5 text-center border-r border-slate-100 min-w-[40px] sticky top-0 z-50 " +
+                              "px-1 py-2.5 text-center border-r border-slate-200 sticky top-0 z-50 " +
                               (isToday
                                 ? "bg-teal-50"
                                 : isHoliday
@@ -3191,7 +3193,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                           >
                             <div
                               className={
-                                "font-bold text-[11px] leading-tight " +
+                                "font-bold text-xs leading-5 " +
                                 (isToday
                                   ? "text-teal-600"
                                   : isHoliday
@@ -3203,7 +3205,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                             </div>
                             <div
                               className={
-                                "text-[10px] opacity-75 leading-tight " +
+                                "text-[10px] font-medium leading-4 " +
                                 (isToday
                                   ? "text-teal-600"
                                   : isHoliday
@@ -3219,7 +3221,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                             </div>
                             {holiday && (
                               <div
-                                className="text-[9px] mt-0.5 px-1 rounded-sm bg-red-100 text-red-700 truncate max-w-[40px] mx-auto leading-tight"
+                                className="text-[9px] mt-0.5 px-1 rounded-sm bg-red-100 text-red-700 truncate max-w-[60px] mx-auto leading-tight"
                                 title={holiday.name}
                               >
                                 {holiday.name}
@@ -3237,18 +3239,18 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                         className="group hover:bg-slate-50/50 transition-colors"
                       >
                         <td
-                          className={`p-0 border-r border-slate-200 sticky left-0 z-30 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.1)] transition-colors ${isReorderMode ? "bg-amber-50" : "bg-white"}`}
+                          className={`p-0 border-r border-b border-slate-200 sticky left-0 z-30 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)] transition-colors ${isReorderMode ? "bg-amber-50" : "bg-white"}`}
                         >
-                          <div className="p-1 md:p-2 font-bold text-slate-800 flex items-center justify-between min-w-[72px] md:min-w-[112px]">
-                            <div className="flex flex-col md:flex-row md:items-center">
+                          <div className="px-2 py-3 font-bold text-slate-800 flex items-center justify-between gap-1">
+                            <div className="flex min-w-0 flex-col gap-1">
                               <span
                                 className={
-                                  isReorderMode ? "text-amber-700" : ""
+                                  isReorderMode ? "text-amber-700 whitespace-nowrap" : "whitespace-nowrap"
                                 }
                               >
                                 {staff.name}
                               </span>
-                              <span className="md:ml-1 text-[10px] md:text-xs text-gray-400 font-normal whitespace-nowrap">
+                              <span className="text-[10px] text-slate-400 font-normal whitespace-nowrap">
                                 (
                                 {
                                   shifts.filter(
@@ -3318,7 +3320,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
 
                           // Determine cell style like PhysicianSchedulePage
                           let cellBg = isHoliday
-                            ? "bg-red-50/30 hover:bg-red-50"
+                            ? "bg-rose-50/30 hover:bg-rose-50"
                             : "hover:bg-gray-50";
                           if (isQuickScheduleMode) {
                             cellBg =
@@ -3327,32 +3329,32 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                                 : "hover:bg-red-50";
                           } else if (hasContent) {
                             if (shift.location === "大直")
-                              cellBg = "bg-red-50 hover:bg-red-100";
+                              cellBg = "bg-violet-50/60 hover:bg-violet-100/70";
                             else if (displayStation.includes("行政"))
                               cellBg = "bg-white hover:bg-gray-50";
                             else if (
                               displayTask.includes("主控") ||
                               displayStation.includes("主控")
                             )
-                              cellBg = "bg-teal-100 hover:bg-teal-200";
+                              cellBg = "bg-teal-50 hover:bg-teal-100";
                             else if (
                               displayTask.includes("排班") ||
                               displayStation.includes("排班")
                             )
-                              cellBg = "bg-blue-100 hover:bg-blue-200";
+                              cellBg = "bg-blue-50 hover:bg-blue-100";
                             else if (
                               displayTask.includes("晚班") ||
                               displayStation.includes("晚班")
                             )
-                              cellBg = "bg-[#D7CCC8] hover:bg-[#BCAAA4]";
+                              cellBg = "bg-amber-50 hover:bg-amber-100";
                             else if (displayStation === "假")
-                              cellBg = "bg-red-200 hover:bg-red-300";
+                              cellBg = "bg-rose-100 hover:bg-rose-200";
                             else if (
                               displayTask.includes("call") ||
                               displayStation.includes("call")
                             )
-                              cellBg = "bg-yellow-100 hover:bg-yellow-200";
-                            else cellBg = "bg-teal-50 hover:bg-teal-100"; // Default assigned
+                              cellBg = "bg-yellow-50 hover:bg-yellow-100";
+                            else cellBg = "bg-slate-50/60 hover:bg-slate-100"; // Default assigned
                           }
 
                           return (
@@ -3360,7 +3362,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                               key={date}
                               onClick={() => handleCellClick(staff.id, date)}
                               className={
-                                "p-1 border-r border-gray-100 h-16 transition-colors text-center " +
+                                "p-1 border-r border-b border-slate-200 h-24 align-middle transition-colors text-center " +
                                 (!isHmReadOnly
                                   ? "cursor-pointer"
                                   : "cursor-default") +
@@ -3369,19 +3371,15 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                               }
                             >
                               {hasContent ? (
-                                <div className="h-full w-full flex flex-col items-center justify-center p-0 overflow-hidden">
+                                <div className="min-h-[88px] w-full flex flex-col items-center justify-center py-1">
                                   <div
-                                    className="flex flex-col items-center justify-center space-y-0.5 w-full"
-                                    style={{
-                                      transform: "scale(0.95)",
-                                      transformOrigin: "center center",
-                                    }}
+                                    className="flex flex-col items-center justify-center gap-1 w-full"
                                   >
                                     <span
                                       className={
-                                        "font-bold block text-sm leading-tight text-center " +
+                                        "font-bold block text-sm leading-5 text-center break-words w-full " +
                                         (shift.location === "大直"
-                                          ? "text-red-700"
+                                          ? "text-violet-800"
                                           : displayTask.includes("晚班") ||
                                               displayTask.includes("主控")
                                             ? "text-teal-800"
@@ -3393,10 +3391,10 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                                     {displayTask && (
                                       <span
                                         className={
-                                          "text-[10px] font-bold px-1 rounded whitespace-nowrap " +
+                                          "text-[10px] leading-4 font-bold px-1 py-0.5 rounded-md border whitespace-normal break-words max-w-full " +
                                           (shift.location === "大直"
-                                            ? "text-red-800 bg-red-100"
-                                            : "text-indigo-600 bg-indigo-50")
+                                            ? "text-violet-800 bg-violet-100/70 border-violet-200"
+                                            : "text-indigo-700 bg-indigo-50 border-indigo-100")
                                         }
                                       >
                                         {displayTask}
@@ -3405,17 +3403,17 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                                     {shift.location && (
                                       <span
                                         className={
-                                          "text-[10px] font-bold px-1 rounded whitespace-nowrap mt-0.5 " +
+                                          "text-[10px] leading-4 font-bold px-1 py-0.5 rounded-md border whitespace-normal break-words max-w-full mt-0.5 " +
                                           (shift.location === "大直"
-                                            ? "text-white bg-red-500"
-                                            : "text-slate-600 bg-slate-200/50")
+                                            ? "text-violet-700 bg-violet-50 border-violet-200"
+                                            : "text-teal-700 bg-teal-50 border-teal-100")
                                         }
                                       >
                                         {shift.location}
                                       </span>
                                     )}
                                     {time && (
-                                      <span className="text-[10px] text-slate-500 leading-tight font-medium font-mono">
+                                      <span className="text-[9px] text-slate-500 leading-4 font-medium tabular-nums whitespace-nowrap">
                                         {time
                                           .replace(
                                             /(\d{1,2}):(\d{2})/g,
@@ -3430,7 +3428,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                                   </div>
                                 </div>
                               ) : (
-                                <div className="h-full min-h-[44px] flex items-center justify-center text-gray-300">
+                                <div className="min-h-[88px] flex items-center justify-center text-gray-300">
                                   {isQuickScheduleMode && !isHmReadOnly ? (
                                     <div className="flex flex-col items-center scale-75 opacity-40">
                                       <span className="text-xs font-bold">
@@ -3451,8 +3449,8 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                     {/* 基因支援 (H班) 顯示區塊 */}
                     {geneHShifts.length > 0 && (
                       <tr className="bg-pink-50/50 hover:bg-pink-100/50 transition-colors">
-                        <td className="p-0 border-r border-slate-200 sticky left-0 z-30 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.1)] bg-pink-50">
-                          <div className="p-1 md:p-2 font-bold text-pink-700 flex items-center justify-between min-w-[72px] md:min-w-[112px]">
+                        <td className="p-0 border-r border-b border-slate-200 sticky left-0 z-30 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)] bg-pink-50">
+                          <div className="px-2 py-3 text-xs font-bold text-fuchsia-800 flex items-center justify-between">
                             <span>基因支援 (H班)</span>
                           </div>
                         </td>
@@ -3466,22 +3464,21 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                           return (
                             <td
                               key={`gene-h-${date}`}
-                              className="p-1 border-r border-gray-100 h-16 text-center bg-pink-50/30"
+                              className="p-1 border-r border-b border-slate-200 h-24 text-center bg-fuchsia-50/30"
                             >
                               {dailyShifts.length > 0 ? (
                                 <div className="h-full w-full flex flex-col items-center justify-center space-y-1">
                                   {dailyShifts.map((shift, idx) => (
                                     <div
                                       key={idx}
-                                      className="flex flex-col items-center"
-                                      style={{ transform: "scale(0.95)" }}
+                                      className="flex flex-col items-center gap-1"
                                     >
                                       <span className="font-bold text-sm text-pink-800 leading-tight">
                                         {shift.staff_names}
                                       </span>
                                       {shift.location && (
                                         <span
-                                          className={`text-[10px] font-bold px-1 rounded whitespace-nowrap mt-0.5 ${shift.location === "大直" ? "bg-red-500 text-white" : "bg-slate-600 text-white"}`}
+                                          className={`text-[10px] leading-4 font-bold px-1 py-0.5 rounded-md border whitespace-normal break-words max-w-full mt-0.5 ${shift.location === "大直" ? "bg-red-500 text-white" : "bg-slate-600 text-white"}`}
                                         >
                                           {shift.location}
                                         </span>
@@ -3490,7 +3487,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                                   ))}
                                 </div>
                               ) : (
-                                <div className="h-full min-h-[44px]"></div>
+                                <div className="min-h-[88px]"></div>
                               )}
                             </td>
                           );
@@ -3789,7 +3786,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
           </div>
         ) : activeTab === "station" ? (
           /* Station View Tab */
-          <div className="bg-white rounded-2xl shadow-sm border border-gray-100 flex flex-col h-full overflow-hidden">
+          <div className="bg-white rounded-xl shadow-sm border border-slate-200 flex flex-col h-full overflow-hidden">
             <div className="flex-1 overflow-auto bg-slate-50 relative pb-20">
               <table className="w-full min-w-max border-collapse relative">
                 <thead>
@@ -3837,7 +3834,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                       return (
                         <React.Fragment key={`group-${groupId}`}>
                           <tr>
-                            <td className="bg-slate-100/80 px-3 py-1.5 text-xs font-black text-slate-500 border-b border-slate-200 sticky left-0 z-30 shadow-[inset_0_-1px_0_rgba(0,0,0,0.05)] whitespace-nowrap">
+                            <td className={`px-3 py-2 text-xs font-bold border-b sticky left-0 z-30 whitespace-nowrap ${hmGroupStyle(groupId)}`}>
                               {groupLabel}
                             </td>
                             {dateRange.map((dStr, idx) => {
@@ -3871,7 +3868,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                               return (
                                 <td
                                   key={`group-stats-${idx}`}
-                                  className="bg-slate-100/80 px-1 py-1 text-center border-b border-slate-200"
+                                  className={`px-1 py-1 text-center border-b ${hmGroupStyle(groupId)}`}
                                 >
                                   {valStr ? (
                                     <div className="inline-block bg-white/80 border border-slate-200 text-teal-700 text-[10px] font-bold px-1.5 py-0.5 rounded shadow-sm leading-none">
@@ -4462,7 +4459,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
 };
 
 // --- Today View Component ---
-const HMTodayView: React.FC<{
+export const HMTodayView: React.FC<{
   authUserId?: string;
   date: Date;
   onDateChange: (d: Date) => void;
@@ -4788,29 +4785,29 @@ const HMTodayView: React.FC<{
   };
 
   return (
-    <div className="flex-1 flex flex-col p-6 space-y-6 overflow-hidden">
-      <div className="bg-white/80 backdrop-blur-md rounded-[2.5rem] shadow-sm border border-slate-200/60 p-5 flex items-center justify-between shrink-0">
-        <div className="flex items-center gap-6">
+    <div className="flex-1 min-h-0 flex flex-col p-2 md:p-2 space-y-1.5 overflow-hidden">
+      <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-3 flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-2 md:gap-3">
           <button
             onClick={() => {
               const d = new Date(date);
               d.setDate(d.getDate() - 1);
               onDateChange(d);
             }}
-            className="w-12 h-12 flex items-center justify-center bg-slate-50 hover:bg-white rounded-full text-slate-400 hover:text-teal-600 hover:shadow-md transition-all duration-300 border border-slate-100"
+            className="w-10 h-10 flex items-center justify-center bg-white hover:bg-slate-50 rounded-lg text-slate-500 hover:text-teal-700 transition-colors border border-slate-200"
           >
             <ArrowLeft size={22} />
           </button>
-          <div className="flex flex-col items-center mt-2">
+          <div className="flex flex-col items-center">
             <button
               onClick={() =>
                 dateInputRef.current?.showPicker
                   ? dateInputRef.current.showPicker()
                   : dateInputRef.current?.click()
               }
-              className="group/date flex flex-col items-center hover:bg-slate-50 p-3 rounded-2xl transition-all active:scale-95"
+              className="group/date flex items-center gap-3 hover:bg-slate-50 px-2 py-1 rounded-lg transition-colors"
             >
-              <div className="text-2xl font-black text-slate-800 tracking-tight group-hover/date:text-teal-600 flex items-center gap-2">
+              <div className="text-2xl font-bold text-slate-800 whitespace-nowrap group-hover/date:text-teal-600 flex items-center gap-2">
                 {date.toLocaleDateString("zh-TW", {
                   month: "long",
                   day: "numeric",
@@ -4820,7 +4817,7 @@ const HMTodayView: React.FC<{
                   className="text-slate-300 group-hover/date:text-teal-400 transition-colors"
                 />
               </div>
-              <span className="mt-1 text-sm font-black text-teal-500 bg-teal-50 px-3 py-1 rounded-full border border-teal-100/50">
+              <span className="text-xs font-bold text-teal-700 bg-teal-50 px-2 py-1 rounded-md border border-teal-100">
                 {
                   ["週日", "週一", "週二", "週三", "週四", "週五", "週六"][
                     date.getDay()
@@ -4835,12 +4832,12 @@ const HMTodayView: React.FC<{
               d.setDate(d.getDate() + 1);
               onDateChange(d);
             }}
-            className="w-12 h-12 flex items-center justify-center bg-slate-50 hover:bg-white rounded-full text-slate-400 hover:text-teal-600 hover:shadow-md transition-all duration-300 border border-slate-100"
+            className="w-10 h-10 flex items-center justify-center bg-white hover:bg-slate-50 rounded-lg text-slate-500 hover:text-teal-700 transition-colors border border-slate-200"
           >
             <ArrowRight size={22} />
           </button>
         </div>
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-2">
           <div className="relative group/date hidden md:block">
             <input
               ref={dateInputRef}
@@ -4855,14 +4852,14 @@ const HMTodayView: React.FC<{
                   ? dateInputRef.current.showPicker()
                   : dateInputRef.current?.click()
               }
-              className="flex items-center gap-2 px-5 py-2.5 bg-slate-900 text-white rounded-2xl text-sm font-black hover:bg-slate-800 transition-all shadow-lg shadow-slate-200 group-hover/date:scale-105 active:scale-95"
+              className="flex items-center gap-2 px-3 py-2 bg-white text-slate-600 border border-slate-200 rounded-lg text-sm font-bold hover:bg-slate-50 transition-colors"
             >
               <Calendar size={16} /> 跳轉日期
             </button>
           </div>
           <button
             onClick={() => onDateChange(new Date())}
-            className="px-6 py-2.5 bg-teal-50 text-teal-600 rounded-2xl border border-teal-100 hover:bg-teal-600 hover:text-white transition-all shadow-sm hover:shadow-teal-100 font-black text-sm active:scale-95"
+            className="px-3 py-2 bg-teal-50 text-teal-700 rounded-lg border border-teal-100 hover:bg-teal-100 transition-colors font-bold text-sm"
             title="回到今天"
           >
             今日
@@ -4872,42 +4869,24 @@ const HMTodayView: React.FC<{
 
       <div className="flex-1 overflow-auto pr-2 pb-8 scrolling-touch">
         <HealthMgmtLoad supportShifts={geneHShifts} supportReady={geneHReady} dates={[dateStr]} location={location} shifts={shifts} staff={staff} authUserId={authUserId} cards/>
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 items-start gap-3">
           {groups.map((group) => {
             const members = getGroupAssignments(group);
             if (members.length === 0) return null;
 
-            const colorClasses: Record<string, string> = {
-              indigo: "border-indigo-600 text-indigo-700 bg-indigo-50",
-              emerald: "border-emerald-600 text-emerald-700 bg-emerald-50",
-              rose: "border-rose-600 text-rose-700 bg-rose-50",
-              amber: "border-amber-600 text-amber-700 bg-amber-50",
-              sky: "border-sky-600 text-sky-700 bg-sky-50",
-              violet: "border-violet-600 text-violet-700 bg-violet-50",
-              teal: "border-teal-600 text-teal-700 bg-teal-50",
-              slate: "border-slate-600 text-slate-700 bg-slate-50",
-            };
-
-            const accentColor = colorClasses[group.color || "teal"]
-              .split(" ")[0]
-              .replace("border-", "bg-");
-
             return (
               <div
                 key={group.id}
-                className="bg-white rounded-[2rem] shadow-sm border border-slate-100 overflow-hidden flex flex-col group hover:shadow-xl hover:shadow-slate-200/50 transition-all duration-300 hover:-translate-y-1 relative"
+                className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden flex flex-col group relative"
               >
-                <div
-                  className={`absolute left-0 top-0 bottom-0 w-1.5 ${accentColor}`}
-                ></div>
-                <div className="px-6 py-4 bg-white border-b border-slate-50 flex items-center justify-between">
+                <div className={`px-3 py-2.5 border-b flex items-center justify-between ${hmGroupStyle(group.id)}`}>
                   <div className="flex items-center gap-3">
                     <div
-                      className={`p-2 rounded-xl ${colorClasses[group.color || "teal"].split(" ")[2]} ${colorClasses[group.color || "teal"].split(" ")[1]}`}
+                      className="p-1"
                     >
                       {group.icon}
                     </div>
-                    <h4 className="font-black text-slate-800 text-lg uppercase tracking-tight">
+                    <h4 className="font-bold text-sm">
                       {group.label}
                     </h4>
                   </div>
@@ -4915,7 +4894,7 @@ const HMTodayView: React.FC<{
                     {members.length}
                   </span>
                 </div>
-                <div className="p-4 space-y-3">
+                <div className="p-2 space-y-1.5">
                   {members.length > 0 ? (
                     members.map((m, idx) => {
                       const isClickable =
@@ -4934,33 +4913,29 @@ const HMTodayView: React.FC<{
                             });
                             setEditingTime(m.time || "");
                           }}
-                          className={`flex items-center justify-between p-3.5 bg-slate-50/30 rounded-2xl border border-slate-100/50 hover:bg-white hover:border-teal-100 hover:shadow-md transition-all duration-300 group/item ${isClickable ? "cursor-pointer" : ""}`}
+                          className={`flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white rounded-lg border border-slate-200 hover:bg-slate-50 transition-colors group/item ${isClickable ? "cursor-pointer" : ""}`}
                         >
                           <div className="flex items-center gap-3">
                             <div
-                              className={`w-10 h-10 rounded-full flex items-center justify-center text-xs font-black text-white shadow-sm transition-transform group-hover/item:scale-110 ${accentColor}`}
+                              className={`w-8 h-8 rounded-lg flex items-center justify-center text-[10px] font-bold ${hmGroupStyle(group.id)}`}
                             >
                               {m.name.slice(-2)}
                             </div>
                             <div className="flex flex-col">
-                              <span className="text-base font-black text-slate-800 tracking-tight">
+                              <span className="text-base font-bold text-slate-800 whitespace-nowrap">
                                 {m.name}
                               </span>
                               {m.task && (
-                                <div className="flex items-center gap-1.5 mt-1">
-                                  <span
-                                    className={`text-[10px] font-black px-2 py-0.5 rounded-lg border shadow-sm ${colorClasses[group.color || "teal"]}`}
-                                  >
-                                    {m.task}
-                                  </span>
+                                <div className="flex flex-wrap items-center gap-1 mt-1">
+                                  {m.task.split(',').filter(Boolean).map((task,index)=><span key={index} className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md border ${task.includes("英文") ? "border-red-200 bg-red-50 text-red-700" : task.includes("專案") ? "border-violet-200 bg-violet-50 text-violet-700" : hmGroupStyle(group.id)}`}>{task}</span>)}
                                 </div>
                               )}
                             </div>
                           </div>
                           <div className="flex flex-col items-end gap-1">
                             {m.time ? (
-                              <div className="flex items-center gap-1.5 text-[11px] font-black text-white bg-slate-700/90 px-3 py-1.5 rounded-xl border border-slate-600 shadow-md transform hover:scale-105 transition-transform">
-                                <Clock size={12} className="text-teal-400" />
+                              <div className="flex items-center gap-1.5 text-xs font-bold text-slate-600 bg-slate-50 px-2 py-1 rounded-md border border-slate-200 whitespace-nowrap">
+                                <Clock size={12} className="text-slate-400" />
                                 {m.time}
                               </div>
                             ) : isClickable ? (
