@@ -1155,7 +1155,7 @@ const LeavePage: React.FC<LeavePageProps> = ({ currentUser }) => {
   const reviewLeave=leaves.find(l=>l.id===manpowerReviewId);
   return (
     <div className="p-6 max-w-7xl mx-auto h-screen overflow-y-auto pb-24">
-      {reviewLeave&&manpowerReviewId&&<LeaveManpowerReview leave={reviewLeave} queue={reviewQueue} revision={reviewRevision} onSelect={setManpowerReviewId} onClose={()=>setManpowerReviewId(null)} onApprove={async snapshot=>{
+      {reviewLeave&&manpowerReviewId&&<LeaveManpowerReview currentUser={currentUser} leave={reviewLeave} queue={reviewQueue} revision={reviewRevision} onSelect={setManpowerReviewId} onClose={()=>setManpowerReviewId(null)} onApprove={async snapshot=>{
         const approved=await handleStatusChange(snapshot.leave.id,LeaveStatus.APPROVED,snapshot);
         if(approved){setManpowerReviewId(reviewQueue.find(l=>l.id!==snapshot.leave.id)?.id||null);}return approved;
       }}/>}
