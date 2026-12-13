@@ -6,6 +6,8 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, ".", "");
   return {
     base: "/schedule/", // Explicit base path for GitHub Pages
+    // Keep dependency optimization local to this checkout, even with shared node_modules.
+    cacheDir: path.resolve(__dirname, ".vite-cache", mode),
     server: {
       port: 3000,
       host: "0.0.0.0",
