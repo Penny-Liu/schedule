@@ -1,0 +1,32 @@
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
+if(!process.env.PGLITE_MODULE)throw Error('PGLITE_MODULE required; isolated database only.');
+const {PGlite}=await import(pathToFileURL(resolve(process.env.PGLITE_MODULE)).href),db=new PGlite();
+try{
+ await db.exec(`create role anon;create role authenticated;create schema auth;create function auth.uid() returns uuid language sql stable as $$select nullif(current_setting('test.actor',true),'')::uuid$$;
+ create table users(id text primary key,auth_user_id uuid,role text,is_active boolean,"isActive" boolean,is_radiographer boolean,"isRadiographer" boolean,permissions text[]);
+ create table radiographer_daily_workload(id text primary key,date date,amount integer);create table radiographer_workload(id text primary key,year integer,month integer,amount integer);create table radiographer_teaching_allocations(id text primary key,date date,amount integer);create table shifts(id text primary key,date date,station text);create table leaves(id text primary key,date date,status text);
+ alter table users enable row level security;alter table radiographer_daily_workload enable row level security;alter table radiographer_workload enable row level security;alter table radiographer_teaching_allocations enable row level security;alter table shifts enable row level security;alter table leaves enable row level security;
+ insert into users values('admin','11111111-1111-4111-8111-111111111111','SYSTEM_ADMIN',true,true,false,false,'{}'),('viewer','22222222-2222-4222-8222-222222222222','VIEWER',true,true,false,false,'{}');
+ create publication supabase_realtime;`);
+ const sql=await readFile(new URL('../../supabase/migrations/20261212110000_statistics_source_notifications.sql',import.meta.url),'utf8');await db.exec(sql);await db.exec(sql);
+ await db.exec(`create table test_notice_audit(source text);create function test_notice_audit() returns trigger language plpgsql as $$begin insert into public.test_notice_audit values(new.source);return new;end$$;create trigger notice_audit after insert or update on statistics_source_notifications for each row execute function test_notice_audit();`);
+ const snapshot=async()=>(await db.query('select source,version from statistics_source_notifications order by source')).rows;
+ await db.exec(`insert into radiographer_daily_workload select 'row'||i,'2026-12-15',i from generate_series(1,100) i;`);
+ let notices=await snapshot();assert.equal((await db.query('select count(*) n from test_notice_audit')).rows[0].n,1);assert.equal(notices.length,1);assert.equal(notices[0].source,'daily');const before=notices[0].version;
+ await db.exec("update radiographer_daily_workload set amount=amount+1");notices=await snapshot();assert.notEqual(notices[0].version,before);assert.equal(notices.length,1);assert.equal((await db.query('select count(*) n from test_notice_audit')).rows[0].n,2);
+ const stable=await snapshot();await db.exec("update radiographer_daily_workload set amount=0 where false");assert.deepEqual(await snapshot(),stable);
+ await db.exec("begin;delete from radiographer_daily_workload;rollback");assert.deepEqual(await snapshot(),stable);
+ await db.exec("delete from radiographer_daily_workload where id='row1'");assert.notEqual((await snapshot())[0].version,stable[0].version);
+ await db.exec("insert into radiographer_workload values('month',2026,12,1);insert into radiographer_teaching_allocations values('teaching','2026-12-15',1);update users set role=role where id='admin';insert into shifts values('shift','2026-12-15','CT');insert into leaves values('leave','2026-12-15','已核准')");assert.deepEqual((await snapshot()).map(s=>s.source),['daily','monthly','roster','staff','teaching']);
+ const columns=(await db.query("select column_name from information_schema.columns where table_name='statistics_source_notifications' order by ordinal_position")).rows.map(r=>r.column_name);assert.deepEqual(columns,['source','version','changed_at']);
+ await db.exec(`grant usage on schema public,auth to authenticated;grant select on users to authenticated;create policy fixture_user_read on users for select to authenticated using(auth_user_id=(select auth.uid()));set role authenticated;select set_config('test.actor','11111111-1111-4111-8111-111111111111',false);`);
+ assert.equal((await snapshot()).length,5);await assert.rejects(()=>db.exec("update statistics_source_notifications set version=gen_random_uuid()"),/permission denied/);await assert.rejects(()=>db.exec("select statistics_internal.notice_source_change()"),/permission denied/);
+ await db.exec("select set_config('test.actor','22222222-2222-4222-8222-222222222222',false)");assert.equal((await snapshot()).length,0);
+ await db.exec(`reset role;update users set permissions='{stats_view}' where id='viewer';set role authenticated;`);assert.equal((await snapshot()).length,5);
+ await db.exec(`reset role;update users set is_active=false where id='viewer';set role authenticated;`);assert.equal((await snapshot()).length,0);
+ await db.exec('reset role;set role anon');await assert.rejects(snapshot,/permission denied/);await db.exec('reset role');
+ console.log('Isolated PostgreSQL passed: batch notifications, no-op suppression, transaction rollback, delete notice, five fixed sources, non-personal payload, RLS reads, denied client writes and private function access.');
+}finally{await db.close();}

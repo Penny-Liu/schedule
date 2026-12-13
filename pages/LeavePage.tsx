@@ -1,3 +1,5 @@
+import LeaveManpowerReview,{type LeaveManpowerSnapshot} from "../components/leave/LeaveManpowerReview";
+import {isRadiographer} from "../services/leaveManpowerPreview";
 import DutyTransferReview from "../components/leave/DutyTransferReview";
 import DutyExchangeReview from "../components/leave/DutyExchangeReview";
 import { useTodayDate } from "../hooks/useTodayDate";
@@ -272,6 +274,7 @@ const LeavePage: React.FC<LeavePageProps> = ({ currentUser }) => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const users = db.getUsers();
 
+  const [manpowerReviewId,setManpowerReviewId]=useState<string|null>(null);
   const [reviewRevision,setReviewRevision]=useState(0);
   const reviewedShiftVersions=React.useMemo(()=>db.getShifts('','').map(({userId,date,revision})=>({userId,date,revision})),[reviewRevision]);
   useEffect(()=>db.subscribe(()=>{setLeaves(db.getLeaves());setReviewRevision(n=>n+1);}),[]);
@@ -836,7 +839,11 @@ const LeavePage: React.FC<LeavePageProps> = ({ currentUser }) => {
     return `${d.getMonth() + 1}/${d.getDate()}`;
   };
 
-  const handleStatusChange = async (id: string, status: LeaveStatus) => {
+  const handleStatusChange = async (id: string, status: LeaveStatus, manpowerSnapshot?:LeaveManpowerSnapshot) => {
+    const pending=leaves.find(l=>l.id===id),person=users.find(u=>u.id===pending?.userId);
+    if(status===LeaveStatus.APPROVED&&!manpowerSnapshot&&pending&&person&&isRadiographer(person)&&[LeaveType.PRE_SCHEDULED,LeaveType.CANCEL_LEAVE].includes(pending.type)){
+      setManpowerReviewId(id);return;
+    }
     const reviewedLeave=leaves.find(leave=>leave.id===id);
     // Validation for Approval: Check if user has tasks/roles
     if (status === LeaveStatus.APPROVED) {
@@ -992,11 +999,12 @@ const LeavePage: React.FC<LeavePageProps> = ({ currentUser }) => {
     }
 
     try {
-      await db.updateLeaveStatus(id, status, currentUser.id,{revision:reviewedLeave?.revision,shifts:reviewedShiftVersions});
+      await db.updateLeaveStatus(id, status, currentUser.id,{revision:manpowerSnapshot?manpowerSnapshot.leave.revision:reviewedLeave?.revision,shifts:manpowerSnapshot?manpowerSnapshot.shifts.map(({userId,date,revision})=>({userId,date,revision})):reviewedShiftVersions});
       setLeaves([...db.getLeaves()]);
 
       if (status === LeaveStatus.APPROVED) {
         window.alert("已成功核准該申請，並自動更新排班表。");
+        return true;
       } else if (status === LeaveStatus.REJECTED) {
         window.alert("已駁回該申請。");
       }
@@ -1143,8 +1151,14 @@ const LeavePage: React.FC<LeavePageProps> = ({ currentUser }) => {
       }
     });
 
+  const reviewQueue=displayedLeaves.filter(l=>l.status===LeaveStatus.PENDING&&[LeaveType.PRE_SCHEDULED,LeaveType.CANCEL_LEAVE].includes(l.type)&&users.some(u=>u.id===l.userId&&isRadiographer(u)));
+  const reviewLeave=leaves.find(l=>l.id===manpowerReviewId);
   return (
     <div className="p-6 max-w-7xl mx-auto h-screen overflow-y-auto pb-24">
+      {reviewLeave&&manpowerReviewId&&<LeaveManpowerReview leave={reviewLeave} queue={reviewQueue} revision={reviewRevision} onSelect={setManpowerReviewId} onClose={()=>setManpowerReviewId(null)} onApprove={async snapshot=>{
+        const approved=await handleStatusChange(snapshot.leave.id,LeaveStatus.APPROVED,snapshot);
+        if(approved){setManpowerReviewId(reviewQueue.find(l=>l.id!==snapshot.leave.id)?.id||null);}return approved;
+      }}/>}
       <div className="flex justify-between items-center mb-6">
         <div>
           <h2 className="text-xl font-bold text-gray-800">請假管理</h2>
@@ -1491,7 +1505,7 @@ const LeavePage: React.FC<LeavePageProps> = ({ currentUser }) => {
                         }
                         className="flex-1 flex items-center justify-center gap-2 px-3 py-2 text-xs font-bold text-green-600 bg-green-50 hover:bg-green-100 rounded-lg transition-colors"
                       >
-                        <Check size={14} /> 核准
+                        <Check size={14} /> {[LeaveType.PRE_SCHEDULED,LeaveType.CANCEL_LEAVE].includes(leave.type)&&requestor&&isRadiographer(requestor)?"人力預覽／核准":"核准"}
                       </button>
                     </div>
                   )}

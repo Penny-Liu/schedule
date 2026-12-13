@@ -244,13 +244,47 @@ class Store {
   getPageReadEpoch(){return this.pageReadEpoch;}
   getStatisticsExportToken(kind:'radiographer'|'doctor'|'healthMgmt'){
     return JSON.stringify([this.pageReadEpoch,dataUserKey(this.currentUser),this.getPageRecoveryStatus(),this.users,this.settings,
-      kind==='healthMgmt'?[this.healthMgmtStaff,this.healthMgmtShifts]:kind==='doctor'?[this.doctors,this.doctorShifts]:[this.shifts,this.doctorShifts,this.cloudScheduleEntries,this.workloads,this.leaves]]);
+      kind==='healthMgmt'?[this.healthMgmtStaff,this.healthMgmtShifts]:kind==='doctor'?[this.doctors,this.doctorShifts]:[this.statisticsSourceRevision,this.statisticsSourcePending,this.shifts,this.doctorShifts,this.cloudScheduleEntries,this.workloads,this.leaves]]);
   }
 
   private foreground=true;
   private online=true;
   private activityListeners=new Set<(active:boolean)=>void>();
   private bufferedChanges:{table:string;payload:any}[]=[];
+  private statisticsSourceRevision=0;
+  private statisticsSourcePending=false;
+  private statisticsSourceSeen=new Map<string,string>();
+  private statisticsSourceTimer:ReturnType<typeof setTimeout>|undefined;
+  private statisticsSourceRunning=false;
+  private statisticsSourceRunId=0;
+  isStatisticsSourceRefreshPending(){return this.statisticsSourcePending;}
+  private cancelStatisticsSourceTimer(){if(this.statisticsSourceTimer)clearTimeout(this.statisticsSourceTimer);this.statisticsSourceTimer=undefined;}
+  private scheduleStatisticsSourceRefresh(){
+    if(this.statisticsSourceTimer||this.statisticsSourceRunning||!this.isPageActive()||!this.currentUser||!pageDataPlan(this.currentUser,this.activeDataPage).workloads)return;
+    const epoch=this.pageReadEpoch,page=this.activeDataPage,identity=dataUserKey(this.currentUser);
+    this.statisticsSourceTimer=setTimeout(()=>{
+      this.statisticsSourceTimer=undefined;
+      const current=()=>epoch===this.pageReadEpoch&&page===this.activeDataPage&&identity===dataUserKey(this.currentUser)&&this.isPageActive();
+      if(!current()||!this.statisticsSourcePending)return;
+      const revision=this.statisticsSourceRevision,runId=++this.statisticsSourceRunId;this.statisticsSourceRunning=true;
+      void (async()=>{
+        // A recovery already in flight may have read its sources before this notice.
+        if(this.recoveryPromise)await this.recoveryPromise;
+        if(current()&&this.statisticsSourcePending)await this.requestPageRecovery('realtime');
+      })().finally(()=>{
+        if(runId!==this.statisticsSourceRunId)return;
+        this.statisticsSourceRunning=false;
+        if(current()&&this.statisticsSourcePending&&this.statisticsSourceRevision!==revision&&!this.recoveryStatus.error&&!this.recoveryStatus.blocked)this.scheduleStatisticsSourceRefresh();
+      });
+    },600);
+  }
+  private receiveStatisticsSourceNotice(payload:any){
+    const row=payload.new;
+    if(!row||!['daily','monthly','teaching','staff','roster'].includes(row.source)||typeof row.version!=='string'||this.statisticsSourceSeen.get(row.source)===row.version)return;
+    this.statisticsSourceSeen.set(row.source,row.version);this.statisticsSourceRevision++;this.statisticsSourcePending=true;
+    this.notifyListeners();this.scheduleStatisticsSourceRefresh();
+  }
+
   private pageRefreshers=new Set<{page:string;identity:string;run:()=>Promise<unknown>;allowed:()=>boolean}>();
   private visiblePeriods=new Map<string,{start:string;end:string}>();
   private visibleStatistics=new Map<string,{kind:'doctor'|'radiographer'|'healthMgmt';ranges:StatisticsRange[]}>();
@@ -796,6 +830,7 @@ class Store {
   private dataLoadQueue:Promise<void>=Promise.resolve();
 
   private resetModuleData(){
+    this.cancelStatisticsSourceTimer();this.statisticsSourceRunId++;this.statisticsSourceRunning=false;this.statisticsSourcePending=false;this.statisticsSourceSeen.clear();this.statisticsSourceRevision++;
     this.shiftMutationSequences.clear();this.deletedShiftIds.clear();this.departmentDeleted.health_mgmt.clear();this.departmentDeleted.physician.clear();
     this.pageReadEpoch++;
     void this.realtime.stop();this.realtimeTables=[];this.bufferedChanges=[];this.visiblePeriods.clear();this.visibleStatistics.clear();
@@ -813,10 +848,12 @@ class Store {
     const identity=dataUserKey(user);
     if(this.moduleIdentity!==identity){this.resetModuleData();this.moduleIdentity=identity;this.activeDataPage=page||landingPage(user);}
     if(page&&page!==this.activeDataPage&&this.recoveryPromise)this.cancelPageRecovery();
+    if(page&&page!==this.activeDataPage){this.cancelStatisticsSourceTimer();this.statisticsSourceRunId++;this.statisticsSourceRunning=false;}
     this.activeDataPage=page||this.activeDataPage;
     const target=this.activeDataPage,now=new Date(),key=`${identity}:${target}:${now.getFullYear()}-${now.getMonth()+1}`;
     const startingSession=this.statisticsSession;
     await this.setupRealtimeSubscription();
+    if(this.statisticsSourcePending)this.scheduleStatisticsSourceRefresh();
     if(startingSession!==this.statisticsSession||dataUserKey(this.currentUser)!==identity)throw new Error('登入已變更，請重新載入畫面。');
     const pending=this.moduleRequests.get(key);if(pending)return pending;
     if(!force&&this.initializedPages.has(key))return;
@@ -1221,6 +1258,7 @@ class Store {
     const wasActive=this.isPageActive();this.foreground=active;this.online=online;
     const nowActive=this.isPageActive();
     if(!nowActive){
+      this.cancelStatisticsSourceTimer();this.statisticsSourceRunId++;this.statisticsSourceRunning=false;
       void this.realtime.stop();this.realtimeInterrupted=true;
       if(wasActive){
         this.pageReadEpoch++;this.statisticsSession++;this.pendingStatisticsReads=0;this.cancelPageRecovery();this.bufferedChanges=[];
@@ -1260,6 +1298,7 @@ class Store {
     this.recoveryPromise=pending;return pending;
   }
   private async recoverPage(user:User,page:string,identity:string,epoch:number){
+    const sourceRevision=this.statisticsSourceRevision;
     const current=()=>epoch===this.pageReadEpoch&&dataUserKey(this.currentUser)===identity&&this.activeDataPage===page&&this.isPageActive();
     if(!current())return;
     if(user.authUserId){const result=await supabase.auth.getUser();if(!current())return;if(result.error||result.data.user?.id!==user.authUserId){this.needsReauthentication=true;throw new Error('安全登入已變更，請重新登入後繼續');}}
@@ -1275,6 +1314,7 @@ class Store {
     await this.initializeDataForUser(user,true,page,{visibleOnly:true});if(!current())return;
     await Promise.all([...this.pageRefreshers].filter(entry=>entry.page===page&&entry.identity===identity).map(entry=>this.pageRefreshers.has(entry)?entry.run():Promise.resolve()));
     if(!current())return;
+    if(sourceRevision===this.statisticsSourceRevision){this.statisticsSourcePending=false;this.cancelStatisticsSourceTimer();}
     this.realtimeInterrupted=!this.realtime.isConnected;this.lastRecoveryKey=`${identity}:${page}`;this.lastRecoveryTime=Date.now();
     this.recoveryStatus={refreshing:true,error:this.realtimeInterrupted?'目前資料已核對，即時連線仍在重連。':'',blocked:this.realtimeInterrupted,lastSuccess:Date.now()};
   }
@@ -1291,6 +1331,7 @@ class Store {
     return 'updated';
   }
   private receivePageChange(table:string,payload:any){
+    if(table==='statistics_source_notifications'){this.receiveStatisticsSourceNotice(payload);return;}
     if(this.pendingStatisticsReads||this.moduleRequests.size||this.getPageLoadStatus(this.activeDataPage).pending||this.recoveryStatus.refreshing){this.bufferedChanges.push({table,payload});return;}
     this.applyPageChange(table,payload);
   }
@@ -1299,6 +1340,7 @@ class Store {
     const changes=this.bufferedChanges.splice(0);for(const change of changes)this.applyPageChange(change.table,change.payload);
   }
   private applyPageChange(table:string,payload:any){
+    if(table==='statistics_source_notifications'){this.receiveStatisticsSourceNotice(payload);return;}
     if(table==='users'){if((payload.new?.id||payload.old?.id)===this.currentUser?.id)void this.requestPageRecovery('manual');return;}
     const handlers:Record<string,(value:any)=>void>={shifts:value=>this.handleRealtimeShiftUpdate(value),health_mgmt_shifts:value=>this.handleRealtimeHMShiftUpdate(value),health_mgmt_staff:value=>this.handleRealtimeHMStaffUpdate(value),doctors:value=>this.handleRealtimeDoctorUpdate(value),doctor_shifts:value=>this.handleRealtimeDoctorShiftUpdate(value),leaves:value=>this.handleRealtimeLeaveUpdate(value),settings:value=>this.handleRealtimeSettingsUpdate(value),anesthesia_staff:value=>this.handleRealtimeAnesStaffUpdate(value),anesthesia_shifts:value=>this.handleRealtimeAnesShiftUpdate(value),meeting_room_bookings:value=>this.handleRealtimeMeetingRoomUpdate(value),gene_appointments:value=>this.handleRealtimeGeneAppointmentUpdate(value)};
     if(table==='cloud_schedule_entries'){
