@@ -1,3 +1,4 @@
+import {normalizeLeaveRejectionReason} from './leaveRejection';
 import {departmentGroup,departmentPerson,departmentKey,hmShiftPatch,doctorShiftPatch,departmentWriteError,validateDepartmentReceipt,mergeDepartmentReceipt,type DepartmentGroup,type DepartmentModule,type DepartmentRow} from "./departmentShiftWrites";
 import {shiftWriteChange,leaveShiftVersions,decodeShift,shiftWriteError,mergeCommittedShifts,shiftKey,validateShiftReceipt,type ShiftChange} from "./versionedShiftWrites";
 import {validateRadiographerShiftBatch} from "./shiftChangeReview";
@@ -2205,6 +2206,7 @@ class Store {
       isPartTime: "is_part_time",
       isHealthMgmt: "is_health_mgmt",
       preLeavePriority: "pre_leave_priority",
+      rejectionReason: "rejection_reason",
       authUserId: "auth_user_id",
       healthMgmtLocation: "health_mgmt_location",
       isActive: "is_active",
@@ -2287,6 +2289,7 @@ class Store {
       is_part_time: "isPartTime",
       is_health_mgmt: "isHealthMgmt",
       pre_leave_priority: "preLeavePriority",
+      rejection_reason: "rejectionReason",
       auth_user_id: "authUserId",
       health_mgmt_location: "healthMgmtLocation",
       is_active: "isActive",
@@ -2908,7 +2911,9 @@ class Store {
     this.notifyListeners();
   }
 
-  async updateLeaveStatus(id:string,status:LeaveStatus,approverId:string,reviewed?:{revision?:string;shifts:Pick<Shift,'userId'|'date'|'revision'>[]}){
+  async updateLeaveStatus(id:string,status:LeaveStatus,approverId:string,reviewed?:{revision?:string;shifts:Pick<Shift,'userId'|'date'|'revision'>[]},rejectionReason?:string){
+    const reason=status===LeaveStatus.REJECTED?normalizeLeaveRejectionReason(rejectionReason):undefined;
+    if(status===LeaveStatus.REJECTED&&(!this.currentUser||![UserRole.SUPERVISOR,UserRole.SYSTEM_ADMIN].includes(this.currentUser.role)||approverId!==this.currentUser.id))throw new Error('只有放射師主管或系統管理員可駁回申請。');
     const leave=this.leaves.find(l=>l.id===id);
     if(!leave?.revision)throw new Error('缺少申請版本，請重新讀取後再核准。');
     if(reviewed&&reviewed.revision!==leave.revision)throw new Error('申請已被其他人更新，未覆寫，請重新讀取後確認。');
@@ -2924,8 +2929,9 @@ class Store {
       this.leaves=this.leaves.map(l=>l.id===id&&(l.revision===leave.revision||l.revision===mapped.revision)?mapped:l);
       this.logOperation('update','radiographer',{leaveId:id,operation:'請假整筆核准',leaveType:leave.type,startDate:leave.startDate,endDate:leave.endDate,note:'班表與申請狀態已於同一筆交易儲存'});
     }else{
-      const {data,error}=await supabase.from('leaves').update({status,approverId,processedAt:new Date().toISOString()}).eq('id',id).eq('revision',leave.revision).eq('status',LeaveStatus.PENDING).select().single();
+      const {data,error}=await supabase.from('leaves').update({status,approverId,processedAt:new Date().toISOString(),...(status===LeaveStatus.REJECTED?{rejection_reason:reason}:{})}).eq('id',id).eq('revision',leave.revision).eq('status',LeaveStatus.PENDING).select().single();
       if(error||!data)throw shiftWriteError(error?.code==='PGRST116'?{code:'40001',message:'申請已被處理或變更，未覆寫，請重新讀取。'}:error||{code:'40001',message:'申請已被處理，請重新讀取。'});
+      if(status===LeaveStatus.REJECTED&&(data.status!==status||data.rejection_reason!==reason||data.approverId!==approverId||!data.revision))throw new Error('未取得完整駁回確認，請重新核對處理結果。');
       if(identity!==dataUserKey(this.currentUser)||epoch!==this.pageReadEpoch)throw new Error('登入或畫面已變更，請重新讀取處理結果。');
       const mapped={...data};this.mapFromDbFields(mapped);this.leaves=this.leaves.map(l=>l.id===id&&(l.revision===leave.revision||l.revision===mapped.revision)?mapped:l);
     }

@@ -1,3 +1,4 @@
+import LeaveRejectionDialog from '../components/leave/LeaveRejectionDialog';
 import LeaveManpowerReview,{type LeaveManpowerSnapshot} from "../components/leave/LeaveManpowerReview";
 import {isRadiographer} from "../services/leaveManpowerPreview";
 import DutyTransferReview from "../components/leave/DutyTransferReview";
@@ -274,6 +275,7 @@ const LeavePage: React.FC<LeavePageProps> = ({ currentUser }) => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const users = db.getUsers();
 
+  const [rejectionLeave,setRejectionLeave]=useState<LeaveRequest|null>(null);
   const [manpowerReviewId,setManpowerReviewId]=useState<string|null>(null);
   const [reviewRevision,setReviewRevision]=useState(0);
   const reviewedShiftVersions=React.useMemo(()=>db.getShifts('','').map(({userId,date,revision})=>({userId,date,revision})),[reviewRevision]);
@@ -839,7 +841,7 @@ const LeavePage: React.FC<LeavePageProps> = ({ currentUser }) => {
     return `${d.getMonth() + 1}/${d.getDate()}`;
   };
 
-  const handleStatusChange = async (id: string, status: LeaveStatus, manpowerSnapshot?:LeaveManpowerSnapshot) => {
+  const handleStatusChange = async (id: string, status: LeaveStatus, manpowerSnapshot?:LeaveManpowerSnapshot,rejection?:{reason:string;revision?:string}) => {
     const pending=leaves.find(l=>l.id===id),person=users.find(u=>u.id===pending?.userId);
     if(status===LeaveStatus.APPROVED&&!manpowerSnapshot&&pending&&person&&isRadiographer(person)&&[LeaveType.PRE_SCHEDULED,LeaveType.CANCEL_LEAVE].includes(pending.type)){
       setManpowerReviewId(id);return;
@@ -999,22 +1001,25 @@ const LeavePage: React.FC<LeavePageProps> = ({ currentUser }) => {
     }
 
     try {
-      await db.updateLeaveStatus(id, status, currentUser.id,{revision:manpowerSnapshot?manpowerSnapshot.leave.revision:reviewedLeave?.revision,shifts:manpowerSnapshot?manpowerSnapshot.shifts.map(({userId,date,revision})=>({userId,date,revision})):reviewedShiftVersions});
+      await db.updateLeaveStatus(id, status, currentUser.id,{revision:rejection?rejection.revision:manpowerSnapshot?manpowerSnapshot.leave.revision:reviewedLeave?.revision,shifts:manpowerSnapshot?manpowerSnapshot.shifts.map(({userId,date,revision})=>({userId,date,revision})):reviewedShiftVersions},rejection?.reason);
       setLeaves([...db.getLeaves()]);
 
       if (status === LeaveStatus.APPROVED) {
         window.alert("已成功核准該申請，並自動更新排班表。");
         return true;
       } else if (status === LeaveStatus.REJECTED) {
-        window.alert("已駁回該申請。");
+        window.alert("已駁回該申請，原因已顯示於同仁的申請紀錄。");
+        return true;
       }
     } catch (error) {
       console.error("Failed to update leave status:", error);
       const errorMessage = getErrorMessage(error);
       window.alert(
-        errorMessage
-          ? `核准失敗：${errorMessage}`
-          : "核准失敗，排班尚未完整更新，請稍後再試。",
+        status===LeaveStatus.REJECTED
+          ? `駁回失敗：${errorMessage||"請稍後再試，原因尚未確認儲存。"}`
+          : errorMessage
+            ? `核准失敗：${errorMessage}`
+            : "核准失敗，排班尚未完整更新，請稍後再試。",
       );
     }
   };
@@ -1155,6 +1160,7 @@ const LeavePage: React.FC<LeavePageProps> = ({ currentUser }) => {
   const reviewLeave=leaves.find(l=>l.id===manpowerReviewId);
   return (
     <div className="p-6 max-w-7xl mx-auto h-screen overflow-y-auto pb-24">
+      {rejectionLeave&&<LeaveRejectionDialog key={rejectionLeave.id} leave={rejectionLeave} name={users.find(u=>u.id===rejectionLeave.userId)?.name||'申請人'} onClose={()=>setRejectionLeave(null)} onConfirm={reason=>handleStatusChange(rejectionLeave.id,LeaveStatus.REJECTED,undefined,{reason,revision:rejectionLeave.revision})}/>}
       {reviewLeave&&manpowerReviewId&&<LeaveManpowerReview currentUser={currentUser} leave={reviewLeave} queue={reviewQueue} revision={reviewRevision} onSelect={setManpowerReviewId} onClose={()=>setManpowerReviewId(null)} onApprove={async snapshot=>{
         const approved=await handleStatusChange(snapshot.leave.id,LeaveStatus.APPROVED,snapshot);
         if(approved){setManpowerReviewId(reviewQueue.find(l=>l.id!==snapshot.leave.id)?.id||null);}return approved;
@@ -1492,7 +1498,7 @@ const LeavePage: React.FC<LeavePageProps> = ({ currentUser }) => {
                       <button
                         type="button"
                         onClick={() =>
-                          handleStatusChange(leave.id, LeaveStatus.REJECTED)
+                          setRejectionLeave({...leave})
                         }
                         className="flex-1 flex items-center justify-center gap-2 px-3 py-2 text-xs font-bold text-red-600 bg-red-50 hover:bg-red-100 rounded-lg transition-colors"
                       >
@@ -1510,6 +1516,7 @@ const LeavePage: React.FC<LeavePageProps> = ({ currentUser }) => {
                     </div>
                   )}
 
+                {leave.status===LeaveStatus.REJECTED&&leave.rejectionReason&&<div className="rounded-lg border border-rose-100 bg-rose-50 px-3 py-2 text-xs text-rose-800"><p className="font-bold">主管駁回原因</p><p className="mt-1 whitespace-pre-wrap break-words">{leave.rejectionReason}</p></div>}
                 {/* Status / Approver Info */}
                 <div className="flex items-center justify-between w-full">
                   {leave.status === LeaveStatus.PENDING ? (
