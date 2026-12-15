@@ -281,6 +281,7 @@ export interface LeaveRequest {
   status: LeaveStatus;
   reason: string;
   createdAt: string;
+  rejectionReason?: string; // Supervisor explanation, separate from the application reason
   approverId?: string; // Who approved/rejected it
   processedAt?: string; // When it was processed
 

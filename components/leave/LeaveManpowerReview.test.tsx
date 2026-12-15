@@ -43,3 +43,35 @@ it('routes a supervisor approval through the preview and preserves its original 
  await act(async()=>Array.from(host.querySelectorAll('button')).find(b=>b.textContent==='確認核准')!.click());expect(update).toHaveBeenCalledTimes(1);expect(update.mock.calls[0][3]).toMatchObject({revision:'leave-v1',shifts:[{userId:'a',revision:'v1'},{userId:'b',revision:'v1'}]});expect(host.querySelector('dialog')).toBeNull();
  }finally{await act(async()=>root.unmount());host.remove();}
 });
+it('requires a supervisor explanation, preserves the reviewed version, and shows it to the applicant',async()=>{
+ const {default:LeavePage}=await import('../../pages/LeavePage');
+ const host=document.createElement('div');document.body.append(host);const root=createRoot(host);
+ const update=vi.spyOn(db,'updateLeaveStatus').mockImplementation(async(_id,_status,_actor,_reviewed,reason)=>{store.leaves=[{...leave,status:LeaveStatus.REJECTED,rejectionReason:reason,approverId:'admin',revision:'leave-v2'}];});
+ try{
+ await act(async()=>root.render(<LeavePage currentUser={{id:'admin',name:'主管',role:UserRole.SYSTEM_ADMIN} as any}/>));
+ await act(async()=>Array.from(host.querySelectorAll('button')).find(b=>b.textContent?.trim()==='駁回')!.click());
+ expect(update).not.toHaveBeenCalled();expect(host.querySelector('textarea')).not.toBeNull();
+ const confirm=()=>Array.from(host.querySelectorAll('button')).find(b=>b.textContent==='確認駁回')!;expect(confirm().disabled).toBe(true);
+ await act(async()=>Array.from(host.querySelectorAll('button')).find(b=>b.textContent==='當日人力不足，請調整休假日期')!.click());
+ await act(async()=>confirm().click());
+ expect(update).toHaveBeenCalledWith(leave.id,LeaveStatus.REJECTED,'admin',expect.objectContaining({revision:'leave-v1'}),'當日人力不足，請調整休假日期');expect(host.querySelector('dialog')).toBeNull();
+ await act(async()=>root.render(<LeavePage currentUser={{id:'a',name:'同仁甲',role:UserRole.RADIOGRAPHER_STAFF} as any}/>));
+ expect(host.textContent).toContain('主管駁回原因');expect(host.textContent).toContain('當日人力不足，請調整休假日期');
+ }finally{await act(async()=>root.unmount());host.remove();}
+});
+it('cancels the rejection dialog without changing an application',async()=>{
+ const {default:LeaveRejectionDialog}=await import('./LeaveRejectionDialog');
+ const host=document.createElement('div'),root=createRoot(host),confirm=vi.fn(),close=vi.fn();
+ try{await act(async()=>root.render(<LeaveRejectionDialog leave={leave} name="同仁甲" onConfirm={confirm} onClose={close}/>));
+ await act(async()=>Array.from(host.querySelectorAll('button')).find(b=>b.textContent==='取消')!.click());expect(close).toHaveBeenCalledOnce();expect(confirm).not.toHaveBeenCalled();
+ }finally{await act(async()=>root.unmount());}
+});
+it('retains the explanation and allows retry when rejection cannot be saved',async()=>{
+ const {default:LeaveRejectionDialog}=await import('./LeaveRejectionDialog');
+ const host=document.createElement('div'),root=createRoot(host),confirm=vi.fn(async()=>{throw new Error('版本已變更');}),close=vi.fn();
+ try{await act(async()=>root.render(<LeaveRejectionDialog leave={leave} name="同仁甲" onConfirm={confirm} onClose={close}/>));
+ await act(async()=>Array.from(host.querySelectorAll('button')).find(b=>b.textContent==='當日人力不足，請調整休假日期')!.click());
+ await act(async()=>host.querySelector('form')!.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})));
+ expect(host.querySelector('textarea')!.value).toBe('當日人力不足，請調整休假日期');expect(host.textContent).toContain('版本已變更');expect(close).not.toHaveBeenCalled();expect(Array.from(host.querySelectorAll('button')).find(b=>b.textContent==='確認駁回')!.disabled).toBe(false);
+ }finally{await act(async()=>root.unmount());}
+});
