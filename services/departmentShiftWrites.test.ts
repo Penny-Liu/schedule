@@ -2,7 +2,7 @@ import {expect,it,beforeEach,afterEach,vi} from 'vitest';
 import {db} from './store';
 import {supabase} from './supabaseClient';
 import {UserRole,type DoctorShift,type HealthMgmtShift} from '../types';
-import {departmentGroup,validateDepartmentReceipt,mergeDepartmentReceipt,hmShiftPatch} from './departmentShiftWrites';
+import {departmentGroup,validateDepartmentReceipt,mergeDepartmentReceipt,hmShiftPatch,departmentWriteError} from './departmentShiftWrites';
 const store=db as any,original={hm:store.healthMgmtShifts,ds:store.doctorShifts,user:store.currentUser,cloud:store.cloudScheduleEntries};
 const hm:HealthMgmtShift={id:'h',userId:'a',date:'2026-12-15',station:'H',task:'專案',location:'北投',time:'08:30-17:30',revision:'v1'};
 const doc:DoctorShift={id:'d',doctorId:'a',date:hm.date,station:'影像',scheduled_station:'CT',revision:'v1'};
@@ -56,4 +56,10 @@ it('batches multiple generated same-day rows without targeting one row twice',as
 it('does not publish an old-account response into another login',async()=>{
  let finish!:(v:any)=>void;vi.spyOn(supabase,'rpc').mockImplementation(()=>new Promise(resolve=>{finish=resolve;}) as any);
  const pending=db.assignDoctor('a',hm.date,'遠');store.currentUser={id:'other',role:UserRole.SYSTEM_ADMIN};finish({data:receipt([{...doc,revision:'v2'}]),error:null});await expect(pending).rejects.toThrow('登入');expect(store.doctorShifts[0]).toEqual(doc);
+});
+
+it('explains the anonymous RPC denial without presenting it as a concurrent edit',()=>{
+ const message=departmentWriteError({code:'42501',message:'permission denied for function save_department_shift_changes'}).message;
+ expect(message).toContain('安全登入');expect(message).toContain('登出後重新登入');expect(message).toContain('編輯醫師排班權限');
+ expect(departmentWriteError({code:'42501',message:'沒有此人員所屬院區的修改權限'}).message).toBe('沒有此人員所屬院區的修改權限');
 });
