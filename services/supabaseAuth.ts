@@ -1,3 +1,4 @@
+import {needsPhysicianSecureLogin} from './departmentAuthPolicy.mjs';
 import type { User } from "../types";
 import { UserRole } from "../types";
 import { usernameToAuthEmail } from "./authIdentity.mjs";
@@ -7,16 +8,18 @@ import { supabase } from "./supabaseClient";
 export const isProtectedEditorRole = (role: UserRole | string): boolean =>
   role === UserRole.SUPERVISOR || role === UserRole.SYSTEM_ADMIN;
 
-export const requiresSupabaseLogin = (role: UserRole | string): boolean =>
-  isProtectedEditorRole(role) || role === UserRole.HM_SUPERVISOR || role === UserRole.HM_STAFF;
+export const requiresSupabaseLogin = (account: UserRole | string | Pick<User,'role'|'permissions'>): boolean => {
+  const user=typeof account==='string'?{role:account}:account;
+  return isProtectedEditorRole(user.role) || user.role === UserRole.HM_SUPERVISOR || user.role === UserRole.HM_STAFF || needsPhysicianSecureLogin(user);
+};
 
 export const signInProtectedEditor = async (
   user: User,
   password: string,
 ): Promise<void> => {
-  if (!requiresSupabaseLogin(user.role)) return;
+  if (!requiresSupabaseLogin(user)) return;
   if (!user.authUserId) {
-    throw new Error("此管理帳號尚未完成安全登入設定，請聯絡系統管理員");
+    throw new Error("此帳號尚未完成安全登入設定，請聯絡系統管理員啟用；不需改為系統管理員");
   }
 
   const domain = import.meta.env.VITE_AUTH_USERNAME_DOMAIN?.trim();

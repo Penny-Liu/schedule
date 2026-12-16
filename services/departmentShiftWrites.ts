@@ -22,6 +22,7 @@ export function doctorShiftPatch(shift:Partial<DoctorShift>){
  return result;
 }
 export function departmentWriteError(error:any){
+ if(error?.code==='42501'&&/permission denied for function.*save_department_shift_changes/i.test(error?.message||''))return new Error('安全登入憑證未建立或已失效，班表未儲存。請登出後重新登入；若仍無法儲存，請系統管理員確認此帳號的安全登入連結及編輯醫師排班權限。');
  if(['PGRST202','42883'].includes(error?.code))return new Error('安全儲存 SQL 尚未更新，請聯絡系統管理員。');
  if(['40001','23505'].includes(error?.code))return new Error((error.code==='40001'?error.message:'班表已被其他人新增或變更')+'；未覆寫，請重新讀取最新班表後再調整。');
  return error instanceof Error?error:new Error(error?.message||'儲存失敗，未取得資料庫確認。');
