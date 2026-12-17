@@ -33,3 +33,18 @@ it('does not let a permission-based editor silently use anonymous database acces
  const {signInProtectedEditor}=await import('./supabaseAuth');
  await expect(signInProtectedEditor({role:UserRole.PHYSICIAN_ADMIN,permissions:['physician_edit']} as any,'unused')).rejects.toThrow('尚未完成安全登入設定');
 });
+
+it('requires secure login for delegated health management and anesthesia editors', async () => {
+ for (const permission of ['health_mgmt_edit','anesthesia_edit']) {
+  const user={role:UserRole.FINANCE,permissions:[permission]};
+  expect(requiresSupabaseLogin(user)).toBe(true);
+  expect(isProtectedEditorRole(user.role)).toBe(false);
+  const {signInProtectedEditor}=await import('./supabaseAuth');
+  await expect(signInProtectedEditor(user as any,'unused')).rejects.toThrow('尚未完成安全登入設定');
+ }
+ expect(requiresSupabaseLogin({role:UserRole.FINANCE,permissions:['health_mgmt_view']})).toBe(false);
+ for (const permission of ['staff_edit','settings_edit']) {
+  expect(requiresSupabaseLogin({role:UserRole.FINANCE,permissions:[permission],isHealthMgmt:true})).toBe(true);
+  expect(requiresSupabaseLogin({role:UserRole.FINANCE,permissions:[permission],isHealthMgmt:false})).toBe(false);
+ }
+});

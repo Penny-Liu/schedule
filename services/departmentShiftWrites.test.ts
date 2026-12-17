@@ -60,6 +60,6 @@ it('does not publish an old-account response into another login',async()=>{
 
 it('explains the anonymous RPC denial without presenting it as a concurrent edit',()=>{
  const message=departmentWriteError({code:'42501',message:'permission denied for function save_department_shift_changes'}).message;
- expect(message).toContain('安全登入');expect(message).toContain('登出後重新登入');expect(message).toContain('編輯醫師排班權限');
+ expect(message).toContain('安全登入');expect(message).toContain('登出後重新登入');expect(message).toContain('對應部門的排班編輯權限');
  expect(departmentWriteError({code:'42501',message:'沒有此人員所屬院區的修改權限'}).message).toBe('沒有此人員所屬院區的修改權限');
 });

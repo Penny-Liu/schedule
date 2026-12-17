@@ -1,4 +1,4 @@
-import {needsPhysicianSecureLogin} from './departmentAuthPolicy.mjs';
+import {needsPhysicianSecureLogin,needsHealthMgmtSecureLogin} from './departmentAuthPolicy.mjs';
 import type { User } from "../types";
 import { UserRole } from "../types";
 import { usernameToAuthEmail } from "./authIdentity.mjs";
@@ -8,9 +8,9 @@ import { supabase } from "./supabaseClient";
 export const isProtectedEditorRole = (role: UserRole | string): boolean =>
   role === UserRole.SUPERVISOR || role === UserRole.SYSTEM_ADMIN;
 
-export const requiresSupabaseLogin = (account: UserRole | string | Pick<User,'role'|'permissions'>): boolean => {
+export const requiresSupabaseLogin = (account: UserRole | string | Pick<User,'role'|'permissions'|'isHealthMgmt'>): boolean => {
   const user=typeof account==='string'?{role:account}:account;
-  return isProtectedEditorRole(user.role) || user.role === UserRole.HM_SUPERVISOR || user.role === UserRole.HM_STAFF || needsPhysicianSecureLogin(user);
+  return isProtectedEditorRole(user.role) || user.role === UserRole.HM_SUPERVISOR || user.role === UserRole.HM_STAFF || needsPhysicianSecureLogin(user) || needsHealthMgmtSecureLogin(user);
 };
 
 export const signInProtectedEditor = async (
