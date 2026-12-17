@@ -1,4 +1,4 @@
-import {needsPhysicianSecureLogin} from '../services/departmentAuthPolicy.mjs';
+import {needsPhysicianSecureLogin,needsHealthMgmtSecureLogin} from '../services/departmentAuthPolicy.mjs';
 import "dotenv/config";
 import { createClient } from "@supabase/supabase-js";
 import {
@@ -16,6 +16,7 @@ const confirmedPasswordMigration = args.has("--confirm-existing-passwords");
 const listNonCompliantUsers = args.has("--list-noncompliant-users");
 const excludedUsernames = new Set(process.argv.slice(2).filter((arg) => arg.startsWith("--exclude-user=")).map((arg) => arg.slice("--exclude-user=".length)));
 const rolesArg = process.argv.slice(2).find((arg) => arg.startsWith("--roles="));
+const healthMgmtEditorsOnly = args.has("--health-mgmt-editors-only");
 const physicianEditorsOnly = args.has("--physician-editors-only");
 const selectedRoles = rolesArg
   ? new Set(
@@ -40,6 +41,9 @@ if (args.has("--help")) {
 
   npm run auth:migrate -- --physician-editors-only
       Limits preflight/apply to accounts with physician edit access.
+
+  npm run auth:migrate -- --health-mgmt-editors-only
+      Limits preflight/apply to explicit health management/anesthesia editors.
 
   npm run auth:migrate -- --roles=SUPERVISOR,SYSTEM_ADMIN
       Limits preflight or apply to the listed application roles.
@@ -115,8 +119,8 @@ const listAllAuthUsers = async () => {
 
 const loadLegacyUsers = async (includeAuthLink) => {
   const columns = includeAuthLink
-    ? "id,username,password,role,permissions,auth_user_id"
-    : "id,username,password,role,permissions";
+    ? "id,username,password,role,permissions,is_health_mgmt,auth_user_id"
+    : "id,username,password,role,permissions,is_health_mgmt";
   const { data, error } = await supabase.from("users").select(columns).order("id");
   if (error) throw error;
   return data ?? [];
@@ -171,6 +175,10 @@ const run = async () => {
   if (physicianEditorsOnly) {
     legacyUsers=legacyUsers.filter(needsPhysicianSecureLogin);
     console.log('[Auth migration] 僅處理具醫師排班編輯資格的帳號');
+  }
+  if (healthMgmtEditorsOnly) {
+    legacyUsers=legacyUsers.filter(needsHealthMgmtSecureLogin);
+    console.log('[Auth migration] 僅處理具健管／麻護排班編輯資格的帳號');
   }
   const { nonCompliantUsers } = validateLegacyUsers(legacyUsers);
   const nonCompliantPasswordCount = nonCompliantUsers.length;
@@ -268,7 +276,7 @@ const run = async () => {
   }
 
   const verifiedUsers = (await loadLegacyUsers(true)).filter(
-    (user) => (!selectedRoles || selectedRoles.has(user.role)) && !excludedUsernames.has(user.username) && (!physicianEditorsOnly || needsPhysicianSecureLogin(user)),
+    (user) => (!selectedRoles || selectedRoles.has(user.role)) && !excludedUsernames.has(user.username) && (!physicianEditorsOnly || needsPhysicianSecureLogin(user)) && (!healthMgmtEditorsOnly || needsHealthMgmtSecureLogin(user)),
   );
   const unlinkedCount = verifiedUsers.filter((user) => !user.auth_user_id).length;
   if (unlinkedCount > 0) {

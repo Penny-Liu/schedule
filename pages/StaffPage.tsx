@@ -1242,7 +1242,7 @@ const StaffPage: React.FC<StaffPageProps> = ({ currentUser }) => {
                   </div>
                 )}</div></details></section>
 <section aria-label="操作權限" className="rounded-xl border border-slate-200 bg-white p-3 space-y-4"><div><h4 className="text-sm font-bold text-slate-800">操作權限</h4><p className="text-xs text-slate-500 mt-1">角色會套用既有預設權限；需要例外時再展開逐項調整。</p></div>
-<StaffPermissionSummary user={{role:formData.role,permissions:formData.permissions,isRadiographer:formData.isRadiographer,isHealthMgmt:formData.isHealthMgmt}}/>
+<StaffPermissionSummary user={{authUserId:editingId ? users.find(u=>u.id===editingId)?.authUserId : undefined,role:formData.role,permissions:formData.permissions,isRadiographer:formData.isRadiographer,isHealthMgmt:formData.isHealthMgmt}}/>
 <StaffPermissionCopy key={editingId||'new'} actor={currentUser} users={users} targetId={editingId} currentPermissions={formData.permissions} onApply={permissions=>setFormData(prev=>({...prev,permissions}))}/>
 <details className="rounded-lg border border-slate-200 p-3"><summary className="cursor-pointer text-xs font-bold text-slate-700">進階功能權限（{formData.permissions.length} 項已選）</summary><div className="pt-3 space-y-4"><div>
                   <div className="flex justify-between items-center mb-2">
