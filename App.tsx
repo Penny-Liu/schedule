@@ -301,6 +301,7 @@ const App: React.FC = () => {
         {accessNotice&&<div role="status" className="shrink-0 border-b border-teal-200 bg-teal-50 px-4 py-2 text-sm text-teal-900">{accessNotice}<button type="button" className="ml-3 underline" onClick={()=>setAccessNotice('')}>關閉</button></div>}
         {/* Main Content Area */}
         <main className="flex-1 overflow-hidden relative">
+          <div className="h-full" inert={recoveryStatus.refreshing||Boolean(recoveryStatus.error&&!recoveryStatus.blocked)}>
           <Suspense
             fallback={
               <div className="h-full w-full flex items-center justify-center bg-gray-50 text-gray-500">
@@ -310,8 +311,10 @@ const App: React.FC = () => {
           >
             {readyPageKey===`${dataUserKey(currentUser)}:${currentPage}`?renderPage():<div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-slate-600"><p role={pageError?"alert":"status"}>{pageError||"正在載入此畫面需要的資料…"}</p>{pageError&&<button type="button" onClick={()=>setPageAttempt(value=>value+1)} className="rounded-lg bg-teal-700 px-4 py-2 text-white">重新載入此畫面</button>}</div>}
           </Suspense>
-          {(recoveryStatus.refreshing||recoveryStatus.error&&!recoveryStatus.blocked)&&<div className="absolute inset-0 z-[60] flex flex-col items-center justify-center gap-3 bg-white/95 p-6 text-slate-700"><p role={recoveryStatus.error?'alert':'status'}>{recoveryStatus.error||'正在核對目前畫面資料…'}</p>{recoveryStatus.error&&<div className="flex gap-3"><button type="button" onClick={()=>void db.requestPageRecovery('manual')} className="rounded-lg bg-teal-700 px-4 py-2 text-white">重新核對</button><button type="button" onClick={()=>void handleLogout()} className="rounded-lg border px-4 py-2">重新登入</button></div>}</div>}
-          {readyPageKey===`${dataUserKey(currentUser)}:${currentPage}`&&(pageLoadStatus.pending>0||pageLoadStatus.error)&&<div className="absolute inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-white/95 p-6 text-slate-700"><p role={pageLoadStatus.error?"alert":"status"}>{pageLoadStatus.error||"正在讀取所選月份與週期，請稍候…"}</p>{pageLoadStatus.error&&pageLoadStatus.pending===0&&<button type="button" onClick={()=>void db.loadDataForMonth(pageLoadStatus.year,pageLoadStatus.month,{requireComplete:true,page:currentPage}).catch(()=>{})} className="rounded-lg bg-teal-700 px-4 py-2 text-white">重新讀取這個月份</button>}</div>}
+          </div>
+          {recoveryStatus.refreshing&&!recoveryStatus.error&&<div className="absolute inset-0 z-[60] cursor-wait bg-transparent" aria-busy="true"><p role="status" className="mx-auto mt-3 w-fit rounded-full border border-teal-200 bg-white px-4 py-2 text-xs text-teal-800 shadow-sm">正在核對最新資料，完成後即可操作…</p></div>}
+          {recoveryStatus.error&&!recoveryStatus.blocked&&<div className="absolute inset-0 z-[60] flex flex-col items-center justify-center gap-3 bg-white/95 p-6 text-slate-700"><p role={recoveryStatus.error?'alert':'status'}>{recoveryStatus.error||'正在核對目前畫面資料…'}</p>{recoveryStatus.error&&<div className="flex gap-3"><button type="button" onClick={()=>void db.requestPageRecovery('manual')} className="rounded-lg bg-teal-700 px-4 py-2 text-white">重新核對</button><button type="button" onClick={()=>void handleLogout()} className="rounded-lg border px-4 py-2">重新登入</button></div>}</div>}
+          {readyPageKey===`${dataUserKey(currentUser)}:${currentPage}`&&!recoveryStatus.refreshing&&(pageLoadStatus.pending>0||pageLoadStatus.error)&&<div className="absolute inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-white/95 p-6 text-slate-700"><p role={pageLoadStatus.error?"alert":"status"}>{pageLoadStatus.error||"正在讀取所選月份與週期，請稍候…"}</p>{pageLoadStatus.error&&pageLoadStatus.pending===0&&<button type="button" onClick={()=>void db.loadDataForMonth(pageLoadStatus.year,pageLoadStatus.month,{requireComplete:true,page:currentPage}).catch(()=>{})} className="rounded-lg bg-teal-700 px-4 py-2 text-white">重新讀取這個月份</button>}</div>}
         </main>
       </div>
     </ErrorBoundary>

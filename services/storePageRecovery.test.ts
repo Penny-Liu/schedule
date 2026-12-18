@@ -1,5 +1,6 @@
 import {beforeEach,afterEach,describe,it,expect,vi} from 'vitest';
 import {db} from './store';
+import {supabase} from './supabaseClient';
 import {dataUserKey} from './pageDataPlan';
 import {UserRole,type User} from '../types';
 vi.mock('./assistantService',()=>({fetchAssistantData:vi.fn(async()=>({}))}));
@@ -100,4 +101,20 @@ describe('active-page catch-up',()=>{
   const pending=db.requestPageRecovery();await settle();db.logout();finish();await pending;await Promise.resolve();
   expect(store.fetchPaginated).not.toHaveBeenCalled();expect(store.currentUser).toBeNull();expect(db.getPageRecoveryStatus().error).toBe('');
  });
+});
+
+it('allows retry after a transient auth verification failure without latching reauthentication',async()=>{
+ const actor={...user,authUserId:'auth-recovery-test'};store.currentUser=actor;store.users=[actor];
+ vi.spyOn(supabase.auth,'getUser').mockResolvedValueOnce({data:{user:null},error:{message:'network failure',status:0}} as any).mockResolvedValueOnce({data:{user:{id:actor.authUserId}},error:null} as any);
+ const first=db.requestPageRecovery('manual');await settle();await first;
+ expect(store.needsReauthentication).toBe(false);
+ expect(db.getPageRecoveryStatus().error).toContain('不需重整網頁');
+ const retry=db.requestPageRecovery('manual');await settle();await retry;
+ expect(store.needsReauthentication).toBe(false);expect(db.getPageRecoveryStatus().error).toBe('');
+});
+it.each([401,403])('still blocks an invalid auth session (%s)',async status=>{
+ const actor={...user,authUserId:'auth-recovery-test'};store.currentUser=actor;store.users=[actor];
+ vi.spyOn(supabase.auth,'getUser').mockResolvedValue({data:{user:null},error:{message:'invalid session',status}} as any);
+ const pending=db.requestPageRecovery('manual');await settle();await pending;
+ expect(store.needsReauthentication).toBe(true);expect(db.getPageRecoveryStatus().error).toContain('重新登入');
 });

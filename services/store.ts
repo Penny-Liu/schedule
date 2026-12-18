@@ -1302,7 +1302,16 @@ class Store {
     const sourceRevision=this.statisticsSourceRevision;
     const current=()=>epoch===this.pageReadEpoch&&dataUserKey(this.currentUser)===identity&&this.activeDataPage===page&&this.isPageActive();
     if(!current())return;
-    if(user.authUserId){const result=await supabase.auth.getUser();if(!current())return;if(result.error||result.data.user?.id!==user.authUserId){this.needsReauthentication=true;throw new Error('安全登入已變更，請重新登入後繼續');}}
+    if(user.authUserId){
+      const result=await supabase.auth.getUser();if(!current())return;
+      // Network/server failures do not prove that the signed-in identity changed.
+      if(result.error){
+        const status=result.error.status;
+        if(status===401||status===403){this.needsReauthentication=true;throw new Error('安全登入已失效，請重新登入後繼續');}
+        throw new Error('暫時無法核對登入狀態，請確認連線後按「重新核對」；不需重整網頁。');
+      }
+      if(result.data.user?.id!==user.authUserId){this.needsReauthentication=true;throw new Error('安全登入已變更，請重新登入後繼續');}
+    }
     await this.initializeAuthData(true);if(!current())return;
     if(this.authLoadError)throw new Error(this.authLoadError);
     const latest=this.users.find(person=>person.id===user.id);
