@@ -1,4 +1,5 @@
-import {hmGroupStyle} from "../components/healthMgmt/healthMgmtStyles";
+import {HM_STATION_ROWS,hmTaskRows,hmOtherTasks,hmSiteAssignment} from '../services/healthMgmtStationRows';
+import {hmTaskStyle,hmGroupStyle} from "../components/healthMgmt/healthMgmtStyles";
 import {beginReportExport,reportReadLabel} from "../services/reportExportGuard";
 import ScheduleWriteError from "../components/shared/ScheduleWriteError";
 import ScheduleReadStatus from "../components/shared/ScheduleReadStatus";
@@ -7,7 +8,7 @@ import { hmSpecialTaskLabel, compareHmProjectLast } from "../services/healthMgmt
 import HealthMgmtCycleSettings from "../components/healthMgmt/HealthMgmtCycleSettings";
 import { fetchHMPersonalCycles } from "../services/healthMgmtPersonalCycleData";
 import { hmCampusCycles, resolveHMDefaultCycle, canManageHMStaff, type HMPersonalCycle } from "../services/healthMgmtPersonalCycles";
-import { selectHMPeriodStaff, HM_DESIGNATION_ORDER as DESIGNATION_ORDER } from "../services/healthMgmtRoster";
+import { effectiveHMDisplayShift, hmSundayOff, selectHMUnscheduledStaff, selectHMPeriodStaff, HM_DESIGNATION_ORDER as DESIGNATION_ORDER } from "../services/healthMgmtRoster";
 import { hmEditorCampus, hmEditorTimeOptions } from "../services/healthMgmtTasks";
 import { calculateHMCycleStatistics, type HMStatisticsScope } from "../services/healthMgmtCycleStatistics";
 import HealthMgmtLoad from '../components/healthMgmt/HealthMgmtLoad';
@@ -129,7 +130,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
   const isMobile =
     typeof window !== "undefined" ? window.innerWidth < 1024 : false;
   const [activeTab, setActiveTab] = useState<
-    "schedule" | "today" | "staff" | "stats" | "anesthesia" | "station" | "cycles"
+    "schedule" | "today" | "staff" | "stats" | "station" | "cycles"
   >(section === "statistics" ? "stats" : "schedule");
   const [hmStatsScope,setHmStatsScope]=useState<HMStatisticsScope>("person");
   const [personalCycles,setPersonalCycles]=useState<HMPersonalCycle[]>([]);
@@ -549,11 +550,11 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
     }
   };
 
-  const handleCellClick = async (userId: string, date: string) => {
+  const handleCellClick = async (userId: string, date: string, openEditor = false) => {
     if (isHmReadOnly) return;
 
     try {
-      if (isQuickScheduleMode) {
+      if (isQuickScheduleMode && !openEditor) {
         // Quick apply
         const fullStation = quickScheduleTime
           ? `${quickScheduleTime} ${quickScheduleStation}`
@@ -599,7 +600,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
               .filter(Boolean);
             // Get the relevant tasks for this user's location to correctly identify presets
             const userLoc = hmEditorCampus(healthMgmtStaff.find((s) => s.id === userId)?.location,currentUserLocation);
-            const currentLocTasks = db.getHealthMgmtTasks(userLoc);
+            const currentLocTasks = [...new Set([...db.getHealthMgmtTasks(userLoc),...db.getHealthMgmtStationTasks(userLoc,existing.station||"")])];
 
             const presets = parts.filter((p) => currentLocTasks.includes(p));
             const customParts = parts.filter(
@@ -617,7 +618,9 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
           setEditingShiftLocation(existing.location || ""); // Load location
         } else {
           setEditingShiftTime("");
-          setEditingShiftTask("");
+          const person=healthMgmtStaff.find(s=>s.id===userId);
+          setEditingShiftTask(person&&hmSundayOff(person,date)?"假":"");
+          setEditingLeaveType(person&&hmSundayOff(person,date)?"休假":"");
           setEditingShiftSubTask([]);
           setEditingShiftLocation("");
         }
@@ -697,19 +700,20 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
     }
   };
 
-  const handleMoveStaff = async (staffId: string, direction: "up" | "down") => {
+  const [draggedStaffId,setDraggedStaffId]=useState<string|null>(null);
+  const [savingStaffOrder,setSavingStaffOrder]=useState(false);
+  const handleMoveStaff = async (staffId: string, direction: "up" | "down", targetId?:string) => {
+    if(isHmReadOnly||savingStaffOrder)return;
     const staffList = [...activeHealthMgmtStaff];
     const index = staffList.findIndex((s) => s.id === staffId);
     if (index === -1) return;
 
-    const newIndex = direction === "up" ? index - 1 : index + 1;
+    const newIndex = targetId ? staffList.findIndex(s=>s.id===targetId) : direction === "up" ? index - 1 : index + 1;
     if (newIndex < 0 || newIndex >= staffList.length) return;
 
-    // Swap
-    const temp = staffList[index];
-    staffList[index] = staffList[newIndex];
-    staffList[newIndex] = temp;
-
+    if(index===newIndex)return;
+    const [moved]=staffList.splice(index,1);staffList.splice(newIndex,0,moved);
+    setSavingStaffOrder(true);
     try {
       if (selectedCycleId !== "month" && currentCycle) {
         // Update cycle-specific order
@@ -726,8 +730,8 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
       }
     } catch (err) {
       console.error("Failed to update staff order:", err);
-      alert("調整順序失敗，請重新整理頁面");
-    }
+      alert(err instanceof Error?err.message:"調整順序失敗，請重試");
+    } finally {setSavingStaffOrder(false);}
   };
 
   const statisticsExportScope=useRef('');
@@ -868,9 +872,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
       activeHealthMgmtStaff.forEach((staff) => {
         const rowData = [staff.name];
         dateRange.forEach((date) => {
-          const shift = shifts.find(
-            (s) => s.userId === staff.id && s.date === date,
-          );
+          const shift = effectiveHMDisplayShift(staff,date,shifts);
           if (shift) {
             let content = shift.station || "";
             if (shift.task) content += ` (${shift.task})`;
@@ -939,9 +941,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
       const body = activeHealthMgmtStaff.map((staff) => [
         staff.name,
         ...dateRange.map((date) => {
-          const shift = shifts.find(
-            (s) => s.userId === staff.id && s.date === date,
-          );
+          const shift = effectiveHMDisplayShift(staff,date,shifts);
           if (!shift) return "";
           let text = shift.station || "";
           if (shift.task) text += `\n(${shift.task})`;
@@ -1751,17 +1751,34 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
     return null;
   };
 
+  const isDazhiStationOverview = (adminLocationView === "全部" ? currentUserLocation : adminLocationView) === "大直";
+  const [dazhiOverviewExpanded, setDazhiOverviewExpanded] = useState<Record<string, boolean>>({H:true,UNPLANNED:true});
+  const [sitePicker,setSitePicker]=useState<{group:string;row:string;date:string}|null>(null);
+  const chooseSitePerson=async(userId:string)=>{
+    if(!sitePicker||isHmReadOnly)return;
+    const {group,row,date}=sitePicker;
+    await handleCellClick(userId,date,true);
+    const existing=shifts.find(shift=>shift.userId===userId&&shift.date===date);
+    const preset=isDazhiStationOverview?hmSiteAssignment(group,row,existing?.station||''):{station:row,task:''};
+    if(group==='OFF'){setEditingShiftTask('假');setEditingLeaveType('');setEditingShiftSubTask([]);setEditingShiftCustomTask('');}
+    else if(HM_STATION_ROWS[group]||!['UNPLANNED','OTHER'].includes(group)){
+      setEditingShiftTask(preset.station);setEditingLeaveType('');
+      if(preset.task)setEditingShiftSubTask(previous=>[...new Set([...previous,preset.task])]);
+    }
+    setSitePicker(null);
+  };
   const STATION_CATEGORY_LABELS: Record<string, string> = {
-    H: "接待區 (H)",
+    H: isDazhiStationOverview ? "接待區 (H＋HA)" : "接待區 (H)",
     HA: "醫務助理 (HA)",
-    G: "腸胃區 (G)",
+    G: isDazhiStationOverview ? "腸胃與麻醉區 (G＋A)" : "腸胃區 (G)",
     A: "麻醉科 (A)",
     R: "行政與櫃台 (R)",
     D: "代謝與營養 (D)",
     M: "醫檢 (M)",
     P: "藥師 (P)",
     OTHER: "其他",
-    OFF: "休假 / 未分配",
+    UNPLANNED: "未排程",
+    OFF: "休假名單",
   };
 
   const stationViewData = useMemo(() => {
@@ -1771,13 +1788,12 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
       string,
       Record<
         string,
-        Record<string, { user: HealthMgmtStaff; task: string[] }[]>
+        Record<string, { user: HealthMgmtStaff; task: string[]; location?:string }[]>
       >
     > = {};
 
     shifts.forEach((shift) => {
       if (
-        shift.station === "假" ||
         !shift.station ||
         shift.station === "未分配"
       )
@@ -1801,6 +1817,12 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
         (user.location === "全部" ? currentLoc : user.location || currentLoc);
       let groupId = getMatchedGroupId(shift.station, shiftLocation) || "OTHER";
 
+      if (isDazhiStationOverview) {
+        if (groupId === "M" || groupId === "P") return;
+        if (groupId === "HA") groupId = "H";
+        if (groupId === "A") groupId = "G";
+      }
+
       // Group unassigned or off shifts
       if (
         !shift.station ||
@@ -1814,24 +1836,321 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
         baseStation = shift.station || "未分配";
       }
 
-      if (!assignments[groupId]) assignments[groupId] = {};
-      if (!assignments[groupId][baseStation])
-        assignments[groupId][baseStation] = {};
-      if (!assignments[groupId][baseStation][shift.date])
-        assignments[groupId][baseStation][shift.date] = [];
-
-      assignments[groupId][baseStation][shift.date].push({
-        user,
-        task: shift.task ? [shift.task] : [],
-      });
+      const rows=isDazhiStationOverview&&HM_STATION_ROWS[groupId]?hmTaskRows(groupId,shift.task):[baseStation];
+      for(const row of rows){
+        assignments[groupId] ??= {}; assignments[groupId][row] ??= {}; assignments[groupId][row][shift.date] ??= [];
+        if(!assignments[groupId][row][shift.date].some(item=>item.user.id===user.id))
+          assignments[groupId][row][shift.date].push({user,task:shift.task?[shift.task]:[],location:shift.location});
+      }
     });
 
+    for (const person of healthMgmtStaff) {
+      if (currentLoc !== "全部" && person.location !== currentLoc) continue;
+      if (isDazhiStationOverview && ["醫檢師","藥師"].includes(person.designation||"")) continue;
+      for (const date of dateRange) {
+        if (!hmSundayOff(person,date)) continue;
+        const shift=effectiveHMDisplayShift(person,date,shifts);
+        if (!shift?.id.startsWith('default-sunday:')) continue;
+        assignments.OFF ??= {}; assignments.OFF["假"] ??= {}; assignments.OFF["假"][date] ??= [];
+        assignments.OFF["假"][date].push({user:person,task:["休假"]});
+      }
+    }
+    if(isDazhiStationOverview){
+      for(const [group,rows] of Object.entries(HM_STATION_ROWS)){
+        assignments[group] ??= {};
+        for(const row of rows)assignments[group][row] ??= {};
+      }
+    }
+    const missing: Record<string, {user:HealthMgmtStaff;task:string[]}[]> = {};
+    for (const date of dateRange) {
+      missing[date] = selectHMUnscheduledStaff(healthMgmtStaff,shifts,currentLoc,date,currentCycle).map(user=>({user,task:[]}));
+    }
+    if (Object.values(missing).some(people=>people.length)) assignments.UNPLANNED = {"待安排":missing};
     return assignments;
-  }, [shifts, healthMgmtStaff, adminLocationView, currentUserLocation]);
+  }, [shifts, healthMgmtStaff, adminLocationView, currentUserLocation, isDazhiStationOverview, dateRange, currentCycle]);
 
   return (
     <div className="p-2 md:p-3 w-full h-full flex flex-col overflow-hidden bg-slate-50">
       <ScheduleWriteError error={scheduleWriteError} onClose={()=>setScheduleWriteError("")} onReload={()=>void db.requestPageRecovery("manual").then(()=>{if(!db.getPageRecoveryStatus().error)setScheduleWriteError("");})}/>
+      {sitePicker&&!isHmReadOnly&&<div className="fixed inset-0 z-[160] flex items-center justify-center bg-slate-900/30 p-4"><section role="dialog" aria-modal="true" aria-label="選擇站點人員" className="max-h-[85vh] w-full max-w-md overflow-auto rounded-2xl bg-white p-5 shadow-xl"><div className="flex items-center justify-between"><h3 className="font-bold text-slate-800">{sitePicker.row}・選擇人員</h3><button type="button" onClick={()=>setSitePicker(null)} className="rounded border px-2 py-1 text-xs">關閉</button></div><label className="mt-3 flex items-center gap-2 text-sm">日期<select aria-label="站點排班日期" value={sitePicker.date} onChange={event=>setSitePicker({...sitePicker,date:event.target.value})} className="rounded border p-2">{dateRange.map(date=><option key={date} value={date}>{date}</option>)}</select></label><p className="my-3 text-xs text-slate-500">選人後開啟分配任務視窗，確認儲存後才會更動班表。已排班者會顯示目前安排。</p><div className="grid grid-cols-2 gap-2">{activeHealthMgmtStaff.filter(person=>(!person.hireDate||person.hireDate<=sitePicker.date)&&(!person.terminationDate||person.terminationDate>=sitePicker.date)).map(person=>{const shift=effectiveHMDisplayShift(person,sitePicker.date,shifts);return <button key={person.id} type="button" onClick={()=>void chooseSitePerson(person.id)} className="rounded-lg border border-slate-200 p-3 text-left hover:border-teal-400 hover:bg-teal-50"><span className="text-sm font-bold">{person.name}</span><span className="mt-1 block text-[11px] text-slate-500">{shift?.station||'未排程'}{shift?.task?`・${shift.task}`:''}</span></button>;})}</div></section></div>}
+              {/* Inline Shift Edit Popup */}
+              {selectedCell && (
+                <div className="fixed inset-0 bg-black/20 backdrop-blur-sm flex items-center justify-center z-[150] p-4">
+                  <div className="bg-white rounded-xl shadow-2xl w-full max-w-sm border border-gray-100 animate-in zoom-in-95 duration-200 overflow-hidden flex flex-col max-h-[90vh]">
+                    <div className="px-5 py-4 border-b border-gray-100 flex justify-between items-center bg-teal-50/50">
+                      <div>
+                        <h3 className="font-bold text-gray-800 text-lg">
+                          分配任務 -{" "}
+                          {
+                            healthMgmtStaff.find(
+                              (s) => s.id === selectedCell.userId,
+                            )?.name
+                          }
+                        </h3>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          {selectedCell.date} •{" "}
+                          {
+                            ["日", "一", "二", "三", "四", "五", "六"][
+                              new Date(selectedCell.date).getDay()
+                            ]
+                          }
+                        </p>
+                      </div>
+                      <button
+                        onClick={() => setSelectedCell(null)}
+                        className="text-gray-400 hover:text-gray-600 bg-white p-1 rounded-full shadow-sm hover:shadow transition-all"
+                      >
+                        <X size={20} />
+                      </button>
+                    </div>
+
+                    <div className="p-5 space-y-4 overflow-y-auto flex-1">
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-bold text-gray-500 uppercase flex justify-between">
+                          <span>崗位分配 (H, G, 櫃台...)</span>
+                          {editingShiftTask && (
+                            <span
+                              className="text-teal-600 cursor-pointer hover:underline"
+                              onClick={() => setEditingShiftTask("")}
+                            >
+                              清除
+                            </span>
+                          )}
+                        </label>
+                        <div className="flex flex-wrap gap-1.5 p-1 max-h-[300px] overflow-y-auto custom-scrollbar">
+                          {(selectedCell
+                            ? db.getHealthMgmtStations(hmEditorCampus(healthMgmtStaff.find(s=>s.id===selectedCell.userId)?.location,currentUserLocation))
+                            : hmStations
+                          ).map((st) => (
+                            <button
+                              key={st}
+                              onClick={() => {
+                                setEditingShiftTask(st);
+                                const campus=hmEditorCampus(healthMgmtStaff.find(s=>s.id===selectedCell?.userId)?.location,currentUserLocation);
+                                setEditingShiftSubTask(previous=>previous.filter(task=>db.getHealthMgmtStationTasks(campus,st).includes(task)));
+                                setEditingLeaveType("");
+                              }}
+                              className={
+                                "px-3 py-1.5 rounded-lg text-xs font-bold border transition-all " +
+                                (editingShiftTask === st
+                                  ? "bg-teal-500 text-white border-teal-600 shadow-sm"
+                                  : "bg-slate-50 text-gray-600 border-gray-200 hover:border-teal-300 hover:bg-white")
+                              }
+                            >
+                              {st}
+                            </button>
+                          ))}
+                          {/* 假：固定加在崗位選項尾端 */}
+                          <button
+                            onClick={() => {
+                              setEditingShiftTask(
+                                editingShiftTask === "假" ? "" : "假",
+                              );
+                              if (editingShiftTask !== "假") {
+                                setEditingShiftSubTask([]);
+                                setEditingShiftCustomTask("");
+                                setEditingShiftLocation("");
+                              } else {
+                                setEditingLeaveType("");
+                              }
+                            }}
+                            className={
+                              "px-3 py-1.5 rounded-lg text-xs font-bold border transition-all " +
+                              (editingShiftTask === "假"
+                                ? "bg-red-500 text-white border-red-600 shadow-sm"
+                                : "bg-rose-50 text-red-500 border-red-200 hover:border-red-400 hover:bg-white")
+                            }
+                          >
+                            假
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* 假別選擇器：只有選「假」時顯示 */}
+                      {editingShiftTask === "假" && (
+                        <div className="space-y-1.5">
+                          <label className="text-xs font-bold text-red-500 uppercase flex justify-between">
+                            <span>假別</span>
+                            {editingLeaveType && (
+                              <span
+                                className="text-gray-400 cursor-pointer hover:underline"
+                                onClick={() => setEditingLeaveType("")}
+                              >
+                                清除
+                              </span>
+                            )}
+                          </label>
+                          <div className="flex flex-wrap gap-1.5 p-1">
+                            {hmLeaveTypes.map((lt) => (
+                              <button
+                                key={lt}
+                                onClick={() =>
+                                  setEditingLeaveType(
+                                    lt === editingLeaveType ? "" : lt,
+                                  )
+                                }
+                                className={
+                                  "px-3 py-1.5 rounded-lg text-xs font-bold border transition-all " +
+                                  (editingLeaveType === lt
+                                    ? "bg-red-500 text-white border-red-600 shadow-sm"
+                                    : "bg-rose-50 text-red-600 border-red-200 hover:border-red-400 hover:bg-white")
+                                }
+                              >
+                                {lt}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* 業務任務、地點、時段（假時隱藏） */}
+                      {editingShiftTask !== "假" && (
+                        <>
+                          <div className="space-y-1.5">
+                            <label className="text-xs font-bold text-gray-500 uppercase flex justify-between">
+                              <span>業務任務 (主控, 輔控...)</span>
+                              {editingShiftSubTask.length > 0 && (
+                                <span
+                                  className="text-indigo-600 cursor-pointer hover:underline"
+                                  onClick={() => setEditingShiftSubTask([])}
+                                >
+                                  清除
+                                </span>
+                              )}
+                            </label>
+                            {selectedCell && editingShiftSubTask.filter(task=>!db.getHealthMgmtStationTasks(hmEditorCampus(healthMgmtStaff.find(s=>s.id===selectedCell.userId)?.location,currentUserLocation),editingShiftTask).includes(task)).map(task=><button key={task} type="button" onClick={()=>setEditingShiftSubTask(previous=>previous.filter(value=>value!==task))} className="mr-1 rounded border border-amber-200 bg-amber-50 p-1 text-xs text-amber-800">既有任務：{task} ×</button>)}
+                            <div className="flex flex-wrap gap-1.5 p-1 max-h-[300px] overflow-y-auto custom-scrollbar">
+                              {(selectedCell
+                                ? db.getHealthMgmtStationTasks(hmEditorCampus(healthMgmtStaff.find(s=>s.id===selectedCell.userId)?.location,currentUserLocation),editingShiftTask)
+                                : hmTasks
+                              ).map((tk) => (
+                                <button
+                                  key={tk}
+                                  onClick={() =>
+                                    setEditingShiftSubTask((prev) =>
+                                      prev.includes(tk)
+                                        ? prev.filter((t) => t !== tk)
+                                        : [...prev, tk],
+                                    )
+                                  }
+                                  className={
+                                    "px-3 py-1.5 rounded-lg text-xs font-bold border transition-all " +
+                                    (editingShiftSubTask.includes(tk)
+                                      ? "bg-indigo-500 text-white border-indigo-600 shadow-sm"
+                                      : "bg-slate-50 text-gray-600 border-gray-200 hover:border-indigo-300 hover:bg-white")
+                                  }
+                                >
+                                  {tk}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="space-y-1.5">
+                            <label className="text-xs font-bold text-gray-500 uppercase flex justify-between">
+                              <span>地點標記 (Location)</span>
+                              {editingShiftLocation && (
+                                <span
+                                  className="text-indigo-600 cursor-pointer hover:underline"
+                                  onClick={() => setEditingShiftLocation("")}
+                                >
+                                  清除
+                                </span>
+                              )}
+                            </label>
+                            {selectedCell && editingShiftSubTask.filter(task=>!db.getHealthMgmtStationTasks(hmEditorCampus(healthMgmtStaff.find(s=>s.id===selectedCell.userId)?.location,currentUserLocation),editingShiftTask).includes(task)).map(task=><button key={task} type="button" onClick={()=>setEditingShiftSubTask(previous=>previous.filter(value=>value!==task))} className="mr-1 rounded border border-amber-200 bg-amber-50 p-1 text-xs text-amber-800">既有任務：{task} ×</button>)}
+                            <div className="flex flex-wrap gap-1.5 p-1 max-h-[300px] overflow-y-auto custom-scrollbar">
+                              {LOCATIONS.map((loc) => (
+                                <button
+                                  key={loc}
+                                  onClick={() => setEditingShiftLocation(loc)}
+                                  className={
+                                    "px-3 py-1.5 rounded-lg text-xs font-bold border transition-all " +
+                                    (editingShiftLocation === loc
+                                      ? "bg-slate-800 text-white border-slate-900 shadow-sm"
+                                      : "bg-slate-50 text-gray-600 border-gray-200 hover:border-slate-400 hover:bg-white")
+                                  }
+                                >
+                                  {loc}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="space-y-1.5">
+                            <label className="text-xs font-bold text-gray-500 uppercase flex justify-between">
+                              <span>工作時段 (選填)</span>
+                              {editingShiftTime && (
+                                <span
+                                  className="text-teal-600 cursor-pointer hover:underline"
+                                  onClick={() => setEditingShiftTime("")}
+                                >
+                                  清除
+                                </span>
+                              )}
+                            </label>
+                            <div className="flex flex-wrap gap-1.5 p-1 mb-2">
+                              {(selectedCell
+                                ? hmEditorTimeOptions(
+                                    db.getHealthMgmtTimes(hmEditorCampus(healthMgmtStaff.find(s=>s.id===selectedCell.userId)?.location,currentUserLocation)),
+                                    editingShiftTime,
+                                  )
+                                : hmEditorTimeOptions(hmTimes,editingShiftTime)
+                              ).map((time) => (
+                                <button
+                                  key={time}
+                                  onClick={() => setEditingShiftTime(time)}
+                                  className={
+                                    "px-3 py-1.5 rounded-lg text-[10px] font-bold border transition-all " +
+                                    (editingShiftTime === time
+                                      ? "bg-teal-500 text-white border-teal-600 shadow-sm"
+                                      : "bg-slate-50 text-gray-600 border-gray-200 hover:border-teal-300 hover:bg-white")
+                                  }
+                                >
+                                  {time}
+                                </button>
+                              ))}
+                            </div>
+                            <input
+                              type="text"
+                              value={editingShiftTime}
+                              onChange={(e) =>
+                                setEditingShiftTime(e.target.value)
+                              }
+                              placeholder="自訂時段 (例: 08:00-16:00)"
+                              className="w-full px-4 py-2 bg-slate-50 border border-gray-200 rounded-lg text-sm font-medium focus:ring-2 focus:ring-teal-500 outline-none transition-all"
+                            />
+                          </div>
+
+                          <div className="space-y-1.5">
+                            <label className="text-xs font-bold text-gray-500 uppercase">
+                              自訂業務任務
+                            </label>
+                            <input
+                              type="text"
+                              value={editingShiftCustomTask}
+                              onChange={(e) =>
+                                setEditingShiftCustomTask(e.target.value)
+                              }
+                              placeholder="自訂任務名稱"
+                              className="w-full px-4 py-2 bg-slate-50 border border-gray-200 rounded-lg text-sm font-medium focus:ring-2 focus:ring-teal-500 outline-none transition-all"
+                            />
+                          </div>
+                        </>
+                      )}
+
+                      <div className="pt-2">
+                        <button
+                          onClick={handleSavePopup}
+                          className="w-full bg-teal-600 text-white font-bold py-3 rounded-xl hover:bg-teal-700 transition-colors shadow-sm"
+                        >
+                          確認儲存
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
       <ConfirmModal
         isOpen={!!deleteTargetId}
         onClose={() => setDeleteTargetId(null)}
@@ -1953,20 +2272,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
           </button>)}
           {section==="statistics"&&<button type="button" onClick={()=>setActiveTab("cycles")} className={`px-3 py-2 rounded-lg text-sm font-bold ${activeTab==="cycles"?"bg-white text-teal-800 shadow-sm ring-1 ring-slate-200":"text-gray-500"}`}>個人週期</button>}
 
-          {section==="schedule"&&(          <button
-            onClick={() => setActiveTab("anesthesia")}
-            className={
-              "px-2 md:px-4 py-2 rounded-lg text-xs md:text-sm font-bold transition-all flex items-center gap-1 md:gap-2 " +
-              (activeTab === "anesthesia"
-                ? "bg-white text-teal-800 shadow-sm ring-1 ring-slate-200"
-                : "text-gray-500 hover:text-gray-700")
-            }
-            title="麻護排班"
-          >
-            <Calendar size={15} />
-            <span className="hidden md:inline">麻護排班</span>
-            <span className="md:hidden text-[10px]">麻護</span>
-          </button>)}
+
         </div>
       </div>
 
@@ -1975,593 +2281,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
           <ScheduleReadStatus ranges={personalReadRanges.length?personalReadRanges:[{startDate:dateRange[0],endDate:dateRange.at(-1)!}]} ready={personalReady} checkedAt={personalCheckedAt} error={personalError} onRetry={()=>void reloadPersonalCycles().catch(()=>{})}/>
           {currentCycle&&!personalReady&&!personalError&&<p className="p-3">個人週期與排班資料讀取中…</p>}
           <HealthMgmtCycleSettings user={currentUser} campus={currentUserLocation} cycles={hmCycles} cycleId={selectedCycleId} onCycleChange={setSelectedCycleId} staff={healthMgmtStaff} records={personalCycles} ready={personalReady} refresh={()=>reloadPersonalCycles()}/>
-        </>:activeTab === "anesthesia" ? (
-          <div className="flex-1 flex flex-col gap-6 overflow-y-auto pr-2 pb-20 min-h-0">
-            {/* Anesthesia Schedule Grid */}
-            <div className="bg-white rounded-xl shadow-sm border border-gray-100 flex flex-col overflow-hidden max-h-[65vh]">
-              <div className="px-3 py-2 border-b border-gray-100 bg-gray-50 flex justify-between items-center">
-                <div className="flex flex-wrap items-center gap-3">
-                  <h3 className="font-bold text-gray-700 flex items-center gap-2 text-sm whitespace-nowrap">
-                    <Calendar size={18} className="text-teal-600" />
-                    麻護排班表
-                  </h3>
-
-                  <div className="flex items-center gap-2">
-                    {/* Navigation Arrows & Label */}
-                    <div className="flex items-center gap-0 bg-white rounded border shadow-sm overflow-hidden scale-90 origin-left">
-                      <button
-                        onClick={() => {
-                          if (selectedCycleId === "month") {
-                            const prev = new Date(currentDate);
-                            prev.setMonth(prev.getMonth() - 1);
-                            setCurrentDate(prev);
-                          } else {
-                            const idx = filteredHmCycles.findIndex(
-                              (c) => c.id === selectedCycleId,
-                            );
-                            if (idx < filteredHmCycles.length - 1 && idx !== -1)
-                              setSelectedCycleId(filteredHmCycles[idx + 1].id);
-                          }
-                        }}
-                        className="p-1.5 hover:bg-slate-50 text-gray-600 border-r border-gray-200 transition-colors"
-                      >
-                        <ChevronLeft size={18} />
-                      </button>
-                      <span className="px-3 font-mono font-bold text-gray-700 min-w-[120px] text-center bg-white py-1 flex items-center justify-center gap-1 text-sm">
-                        {selectedCycleId === "month"
-                          ? `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, "0")}`
-                          : currentCycle?.name || "週期檢視"}
-                      </span>
-                      <button
-                        onClick={() => {
-                          if (selectedCycleId === "month") {
-                            const next = new Date(currentDate);
-                            next.setMonth(next.getMonth() + 1);
-                            setCurrentDate(next);
-                          } else {
-                            const idx = filteredHmCycles.findIndex(
-                              (c) => c.id === selectedCycleId,
-                            );
-                            if (idx > 0)
-                              setSelectedCycleId(filteredHmCycles[idx - 1].id);
-                          }
-                        }}
-                        className="p-1.5 hover:bg-slate-50 text-gray-600 border-l border-gray-200 transition-colors"
-                      >
-                        <ChevronRight size={18} />
-                      </button>
-                    </div>
-
-                    {/* Cycle Dropdown */}
-                    <div className="flex items-center gap-1.5 bg-white p-1 rounded border shadow-sm px-2 text-sm scale-90 origin-left">
-                      <select
-                        className="font-bold text-gray-700 bg-transparent border-none outline-none focus:ring-0 cursor-pointer"
-                        onChange={(e) => setSelectedCycleId(e.target.value)}
-                        value={selectedCycleId}
-                      >
-                        <option value="month">按月份檢視</option>
-                        <optgroup label="自定義週期">
-                          {filteredHmCycles.map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.name}
-                            </option>
-                          ))}
-                        </optgroup>
-                      </select>
-                    </div>
-
-                    <button
-                      onClick={() => {
-                        const todayStr = toLocalISOString(new Date());
-                        const cycle = hmCycles.find(
-                          (c) =>
-                            todayStr >= c.startDate && todayStr <= c.endDate,
-                        );
-                        if (cycle) {
-                          setSelectedCycleId(cycle.id);
-                        } else {
-                          setCurrentDate(new Date());
-                          setSelectedCycleId("month");
-                        }
-                      }}
-                      className="px-3 py-1 font-bold text-teal-600 bg-white border border-teal-100 rounded hover:bg-teal-50 transition-all shadow-sm scale-90 origin-left text-sm"
-                    >
-                      今天
-                    </button>
-                  </div>
-
-                  {!isAnesReadOnly && (
-                    <div className="flex items-center gap-2 pl-3 border-l border-gray-200 ml-1">
-                      <button
-                        onClick={() =>
-                          setIsAnesQuickScheduleMode(!isAnesQuickScheduleMode)
-                        }
-                        className={
-                          "px-3 py-1 rounded font-bold transition-all flex items-center gap-1.5 text-sm " +
-                          (isAnesQuickScheduleMode
-                            ? "bg-indigo-600 text-white shadow-sm"
-                            : "bg-gray-100 text-gray-500 hover:bg-gray-200")
-                        }
-                      >
-                        <Zap size={12} /> 快速排班{" "}
-                        {isAnesQuickScheduleMode ? "ON" : "OFF"}
-                      </button>
-
-                      {isAnesQuickScheduleMode && (
-                        <div className="flex items-center gap-1 animate-in slide-in-from-left-2 duration-200 scale-95 origin-left">
-                          {["休", "V", "麻", "清除"].map((st) => (
-                            <button
-                              key={st}
-                              onClick={() => {
-                                const newSt = st === quickAnesStation ? "" : st;
-                                setQuickAnesStation(newSt);
-                                // Default logic: If Off or V, clear location
-                                if (
-                                  newSt === "休" ||
-                                  newSt === "V" ||
-                                  newSt === "清除"
-                                ) {
-                                  setQuickAnesLocation("");
-                                }
-                              }}
-                              className={
-                                "px-3 py-1.5 rounded-lg text-xs font-bold border transition-all " +
-                                (quickAnesStation === st
-                                  ? st === "清除"
-                                    ? "bg-red-600 text-white border-red-700 shadow-sm"
-                                    : "bg-teal-600 text-white border-teal-700 shadow-sm"
-                                  : st === "清除"
-                                    ? "bg-white text-red-600 border-red-200 hover:bg-red-50"
-                                    : "bg-white text-gray-600 border-gray-200 hover:bg-gray-50")
-                              }
-                            >
-                              {st}
-                            </button>
-                          ))}
-
-                          <div className="h-6 w-px bg-gray-200 mx-1" />
-
-                          {LOCATIONS.map((loc) => (
-                            <button
-                              key={loc}
-                              disabled={
-                                quickAnesStation === "休" ||
-                                quickAnesStation === "V" ||
-                                quickAnesStation === "清除"
-                              }
-                              onClick={() =>
-                                setQuickAnesLocation(
-                                  loc === quickAnesLocation ? "" : loc,
-                                )
-                              }
-                              className={
-                                "px-2.5 py-1.5 rounded-lg text-xs font-bold border transition-all disabled:opacity-30 disabled:cursor-not-allowed " +
-                                (quickAnesLocation === loc
-                                  ? "bg-slate-700 text-white border-slate-800 shadow-sm"
-                                  : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50")
-                              }
-                            >
-                              {loc}
-                            </button>
-                          ))}
-                          {quickAnesStation && (
-                            <span className="ml-2 text-[10px] text-indigo-600 font-bold animate-pulse whitespace-nowrap">
-                              {quickAnesStation === "清除"
-                                ? "← 點擊格子清除"
-                                : `← 套用「${quickAnesStation}」`}
-                            </span>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-                <div className="flex items-center gap-1">
-                  {!isAnesReadOnly && (
-                    <button
-                      onClick={() => setIsAnesReorderMode(!isAnesReorderMode)}
-                      className={`px-3 py-1.5 rounded text-xs font-bold flex items-center gap-1 transition-all border ${
-                        isAnesReorderMode
-                          ? "bg-amber-500 text-white border-amber-600 shadow-md"
-                          : "bg-white text-slate-500 border-slate-200 hover:bg-slate-50"
-                      }`}
-                      title="調整麦護人員顯示順序"
-                    >
-                      {isAnesReorderMode ? (
-                        <Save size={12} />
-                      ) : (
-                        <Users size={12} />
-                      )}
-                      {isAnesReorderMode ? "完成排序" : "調整順序"}
-                    </button>
-                  )}
-                  <button
-                    onClick={handleExportAnesthesiaPDF}
-                    className="bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-1.5 rounded text-xs font-bold flex items-center gap-1.5 shadow-sm transition-colors"
-                  >
-                    <Download size={14} /> 匯出 PDF
-                  </button>
-                  <button
-                    onClick={handleExportStats}
-                    className="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded text-xs font-bold flex items-center gap-1.5 shadow-sm transition-colors"
-                  >
-                    <FileSpreadsheet size={14} /> 匯出 Excel
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex-1 overflow-auto relative border-t border-gray-100">
-                <table className="min-w-full text-[10px] border-collapse">
-                  <thead className="sticky top-0 z-40">
-                    <tr className="bg-slate-50 text-slate-500">
-                      <th className="p-1.5 text-left border-r border-b sticky left-0 bg-slate-50 z-50 w-[80px] shadow-[1px_0_0_0_#e2e8f0]">
-                        區域 / 人員
-                      </th>
-                      {dateRange.map((date) => {
-                        const d = new Date(date);
-                        const isWeekend = d.getDay() === 0 || d.getDay() === 6;
-                        const holiday = holidays.find(
-                          (h) =>
-                            h.date === date &&
-                            (h.type === "NATIONAL" || h.type === "CLOSED"),
-                        );
-                        return (
-                          <th
-                            key={date}
-                            className={`px-0 py-0.5 border-r border-b text-center min-w-[36px] ${isWeekend || holiday ? "bg-red-50/50 text-red-600" : ""}`}
-                          >
-                            <div className="font-bold text-[10px] leading-tight">
-                              {d.getMonth() + 1}/{d.getDate()}
-                            </div>
-                            <div className="text-[9px] opacity-70 leading-none">
-                              {
-                                ["日", "一", "二", "三", "四", "五", "六"][
-                                  d.getDay()
-                                ]
-                              }
-                            </div>
-                          </th>
-                        );
-                      })}
-                      <th className="p-1.5 text-center border-r border-b sticky right-0 bg-slate-50 z-50 w-[45px] shadow-[-1px_0_0_0_#e2e8f0]">
-                        休+V
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {["北投", "大直"].map((loc) => {
-                      // Find part-time anesthesiologists for this location
-                      const ptAnesthesiologists = db
-                        .getDoctorShifts()
-                        .filter((s) => {
-                          if (s.location !== loc) return false;
-                          const doctor = db
-                            .getDoctors()
-                            .find((d) => d.id === s.doctorId);
-                          if (!doctor?.isPartTime) return false;
-                          // Check if station contains 麻
-                          return (
-                            s.scheduled_station ||
-                            s.station ||
-                            ""
-                          ).includes("麻");
-                        });
-
-                      return (
-                        <React.Fragment key={loc}>
-                          <tr className="bg-slate-100/50 h-5">
-                            <td
-                              colSpan={dateRange.length + 2}
-                              className="px-2 py-0.5 font-black text-slate-700 border-b uppercase tracking-wider text-[9px]"
-                            >
-                              {loc} 區
-                            </td>
-                          </tr>
-                          {/* GI 台數 Row (FIRST) */}
-                          <tr className="bg-slate-50/50 h-7">
-                            <td className="px-2 border-r border-b sticky left-0 bg-slate-50 z-30 font-bold text-slate-500 shadow-[1px_0_0_0_#e2e8f0]">
-                              台數 (GI)
-                            </td>
-                            {dateRange.map((date) => {
-                              const stats = db.settings.dailyStats?.[date];
-                              const giCount =
-                                loc === "北投"
-                                  ? stats?.beitou_gi
-                                  : stats?.dazhi_gi;
-                              return (
-                                <td
-                                  key={date}
-                                  className="p-0 border-r border-b text-center text-slate-600 font-bold leading-tight"
-                                >
-                                  {giCount || "-"}
-                                </td>
-                              );
-                            })}
-                            <td className="border-b sticky right-0 bg-slate-50/50 z-30 shadow-[-1px_0_0_0_#e2e8f0]"></td>
-                          </tr>
-                          {/* 兼麻醫 Row (SECOND) */}
-                          <tr className="bg-amber-50/30 font-medium h-7">
-                            <td className="px-2 border-r border-b sticky left-0 bg-[#fefce8] z-30 font-bold text-amber-700 shadow-[1px_0_0_0_#e2e8f0]">
-                              兼麻醫
-                            </td>
-                            {dateRange.map((date) => {
-                              const shift = ptAnesthesiologists.find(
-                                (s) => s.date === date,
-                              );
-                              const doctor = shift
-                                ? db
-                                    .getDoctors()
-                                    .find((d) => d.id === shift.doctorId)
-                                : null;
-                              return (
-                                <td
-                                  key={date}
-                                  className="p-0 border-r border-b text-center text-amber-800 font-medium leading-tight"
-                                >
-                                  {doctor?.alias || doctor?.name || ""}
-                                </td>
-                              );
-                            })}
-                            <td className="border-b sticky right-0 bg-[#fefce8] z-30 shadow-[-1px_0_0_0_#e2e8f0]"></td>
-                          </tr>
-                          {/* Anesthesia Staff Rows */}
-                          {activeAnesthesiaStaff
-                            .filter((s) => s.locations?.includes(loc))
-                            .map((staff) => (
-                              <tr
-                                key={`${loc}-${staff.id}`}
-                                className={`hover:bg-slate-50 transition-colors h-8 ${isAnesReorderMode ? "bg-amber-50/40" : ""}`}
-                              >
-                                <td
-                                  className={`px-2 border-r border-b sticky left-0 z-30 font-bold text-slate-700 shadow-[1px_0_0_0_#e2e8f0] truncate ${isAnesReorderMode ? "bg-[#fffbeb]" : "bg-white"}`}
-                                >
-                                  <div className="flex items-center justify-between pr-1">
-                                    <span
-                                      className={
-                                        isAnesReorderMode
-                                          ? "text-amber-700"
-                                          : ""
-                                      }
-                                    >
-                                      {staff.name}
-                                    </span>
-                                    {isAnesReorderMode && (
-                                      <div className="flex flex-col gap-0">
-                                        <button
-                                          onClick={() =>
-                                            handleMoveAnesStaff(staff.id, "up")
-                                          }
-                                          className="p-0.5 hover:bg-amber-200 rounded text-amber-600"
-                                        >
-                                          <ChevronUp size={12} />
-                                        </button>
-                                        <button
-                                          onClick={() =>
-                                            handleMoveAnesStaff(
-                                              staff.id,
-                                              "down",
-                                            )
-                                          }
-                                          className="p-0.5 hover:bg-amber-200 rounded text-amber-600"
-                                        >
-                                          <ChevronDown size={12} />
-                                        </button>
-                                      </div>
-                                    )}
-                                  </div>
-                                </td>
-                                {dateRange.map((date) => {
-                                  const shift = anesthesiaShifts.find(
-                                    (s) =>
-                                      s.userId === staff.id &&
-                                      s.date === date &&
-                                      s.location === loc,
-                                  );
-                                  return (
-                                    <td
-                                      key={date}
-                                      onClick={() =>
-                                        handleAnesCellClick(staff.id, date, loc)
-                                      }
-                                      className={`p-0 border-r border-b text-center cursor-pointer hover:bg-teal-50/50 transition-all ${shift ? "bg-teal-50/20" : ""}`}
-                                    >
-                                      {shift ? (
-                                        <div className="flex flex-col items-center justify-center h-full gap-0 px-0.5">
-                                          <span
-                                            className={`font-bold leading-none ${shift.station === "休" || shift.station === "V" ? "text-slate-400" : "text-teal-700"}`}
-                                          >
-                                            {shift.station}
-                                          </span>
-                                          {shift.task && (
-                                            <span
-                                              className={`text-[8px] leading-tight opacity-80 truncate w-full ${shift.station === "休" || shift.station === "V" ? "text-slate-400" : "text-teal-600"}`}
-                                            >
-                                              {shift.task}
-                                            </span>
-                                          )}
-                                          {shift.location &&
-                                            shift.station !== "休" &&
-                                            shift.station !== "V" && (
-                                              <span
-                                                className={`text-[9px] leading-none mt-1 opacity-95 px-1.5 py-0.5 rounded truncate font-black shadow-sm ${shift.location === "大直" ? "bg-red-600 text-white" : "bg-slate-600 text-white"}`}
-                                              >
-                                                {shift.location}
-                                              </span>
-                                            )}
-                                        </div>
-                                      ) : (
-                                        <div className="h-full w-full opacity-0 hover:opacity-10 dark:hover:opacity-20 flex items-center justify-center">
-                                          +
-                                        </div>
-                                      )}
-                                    </td>
-                                  );
-                                })}
-                                <td className="border-b sticky right-0 bg-white z-30 font-bold text-center text-slate-500 shadow-[-1px_0_0_0_#e2e8f0]">
-                                  {dateRange.filter((date) => {
-                                    const s = anesthesiaShifts.find(
-                                      (sh) =>
-                                        sh.userId === staff.id &&
-                                        sh.date === date &&
-                                        sh.location === loc,
-                                    );
-                                    return (
-                                      s &&
-                                      (s.station === "休" || s.station === "V")
-                                    );
-                                  }).length || "0"}
-                                </td>
-                              </tr>
-                            ))}
-                          {/* 麻護小計 Row */}
-                          <tr className="bg-teal-100/30 font-bold border-t border-teal-100 h-7 text-[10px]">
-                            <td className="px-2 border-r border-b sticky left-0 bg-[#f0fdfa] z-30 text-teal-800 shadow-[1px_0_0_0_#e2e8f0]">
-                              麻護 (小計)
-                            </td>
-                            {dateRange.map((date) => {
-                              const dailyStaff = activeAnesthesiaStaff.filter(
-                                (s) => s.locations?.includes(loc),
-                              );
-                              const scheduledCount = dailyStaff.filter(
-                                (staff) => {
-                                  const s = anesthesiaShifts.find(
-                                    (sh) =>
-                                      sh.userId === staff.id &&
-                                      sh.date === date &&
-                                      sh.location === loc,
-                                  );
-                                  return (
-                                    s &&
-                                    s.station &&
-                                    s.station !== "休" &&
-                                    s.station !== "V"
-                                  );
-                                },
-                              ).length;
-                              return (
-                                <td
-                                  key={date}
-                                  className="p-0 border-r border-b text-center text-teal-900 bg-teal-50/20 leading-tight"
-                                >
-                                  {scheduledCount || "-"}
-                                </td>
-                              );
-                            })}
-                            <td className="border-b sticky right-0 bg-[#f0fdfa] z-30 shadow-[-1px_0_0_0_#e2e8f0]"></td>
-                          </tr>
-                        </React.Fragment>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            {/* Anesthesia Staff Management Section (Optional/Collapsible or inline) */}
-            {/* Anesthesia Staff Management Component Removed */}
-
-            {/* Anesthesia Inline Popup */}
-            {selectedAnesCell && (
-              <div className="fixed inset-0 bg-black/40 backdrop-blur-sm z-[60] flex items-center justify-center p-4">
-                <div className="bg-white rounded-3xl shadow-2xl w-full max-w-md overflow-hidden animate-in fade-in zoom-in duration-200">
-                  <div className="p-6 border-b border-slate-100 flex justify-between items-center bg-gradient-to-r from-teal-50 to-white">
-                    <div>
-                      <h4 className="text-xl font-black text-slate-800">
-                        編輯麻護排班
-                      </h4>
-                      <p className="text-xs text-slate-500 font-bold mt-1">
-                        {
-                          anesthesiaStaff.find(
-                            (s) => s.id === selectedAnesCell.userId,
-                          )?.name
-                        }{" "}
-                        - {selectedAnesCell.date}
-                      </p>
-                    </div>
-                    <button
-                      onClick={() => setSelectedAnesCell(null)}
-                      className="p-2 hover:bg-slate-100 rounded-full transition-colors text-slate-400"
-                    >
-                      <X size={20} />
-                    </button>
-                  </div>
-                  <div className="p-6 space-y-4">
-                    <div className="space-y-1.5">
-                      <label className="text-xs font-bold text-slate-500 uppercase px-1">
-                        區域
-                      </label>
-                      <div className="grid grid-cols-2 gap-2">
-                        {["北投", "大直"].map((loc) => (
-                          <button
-                            key={loc}
-                            onClick={() => setEditingAnesShiftLocation(loc)}
-                            className={`py-2 px-4 rounded-xl text-sm font-bold border-2 transition-all ${editingAnesShiftLocation === loc ? "border-teal-600 bg-teal-50 text-teal-700 shadow-sm" : "border-slate-100 text-slate-400 hover:border-slate-200"}`}
-                          >
-                            {loc}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                    <div className="space-y-1.5">
-                      <label className="text-xs font-bold text-slate-500 uppercase px-1">
-                        崗位 (主控/輔控等)
-                      </label>
-                      <input
-                        type="text"
-                        value={editingAnesShiftStation}
-                        onChange={(e) =>
-                          setEditingAnesShiftStation(e.target.value)
-                        }
-                        placeholder="例: 主控"
-                        className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold focus:ring-2 focus:ring-teal-500 outline-none transition-all"
-                      />
-                    </div>
-                    <div className="space-y-1.5">
-                      <label className="text-xs font-bold text-slate-500 uppercase px-1">
-                        備註 / 任務
-                      </label>
-                      <input
-                        type="text"
-                        value={editingAnesShiftTask}
-                        onChange={(e) =>
-                          setEditingAnesShiftTask(e.target.value)
-                        }
-                        placeholder="自訂任務"
-                        className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold focus:ring-2 focus:ring-teal-500 outline-none transition-all"
-                      />
-                    </div>
-                    <div className="pt-2">
-                      <button
-                        onClick={handleSaveAnesPopup}
-                        className="w-full bg-teal-600 text-white font-black py-4 rounded-2xl hover:bg-teal-700 transition-all shadow-lg active:scale-[0.98]"
-                      >
-                        確認儲存
-                      </button>
-                    </div>
-                    {editingAnesShiftStation && (
-                      <button
-                        onClick={async () => {
-                          if (!selectedAnesCell) return;
-                          await handleUpdateAnesShift(
-                            selectedAnesCell.userId,
-                            selectedAnesCell.date,
-                            "",
-                            editingAnesShiftLocation,
-                            editingAnesShiftTask,
-                          );
-                          setSelectedAnesCell(null);
-                        }}
-                        className="w-full text-red-500 text-sm font-bold py-2 hover:bg-red-50 rounded-lg transition-colors"
-                      >
-                        清除排班
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-        ) : activeTab === "today" ? (
+        </>:activeTab === "today" ? (
           <div className="flex flex-col relative w-full h-full overflow-hidden pb-10">
             <HMTodayView
               authUserId={currentUser.authUserId}
@@ -2646,7 +2366,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                           ? "bg-amber-500 text-white border-amber-600 shadow-md"
                           : "bg-white text-slate-500 border-slate-200 hover:bg-slate-50"
                       }`}
-                      title="調整人員顯示順序"
+                      title="拖曳左側姓名或使用上下按鈕調整順序"
                     >
                       {isReorderMode ? <Save size={13} /> : <Users size={13} />}
                       <span className="hidden sm:inline">
@@ -2723,6 +2443,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                             setQuickScheduleTime("");
                           } else {
                             setQuickScheduleStation(st);
+                            setQuickScheduleTask(previous=>previous.filter(task=>db.getHealthMgmtStationTasks(currentUserLocation,st).includes(task)));
                           }
                         }}
                         className={
@@ -2747,7 +2468,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                     <span className="text-[10px] text-indigo-400 font-black mr-1 whitespace-nowrap">
                       任務：
                     </span>
-                    {hmTasks.map((tk) => (
+                    {db.getHealthMgmtStationTasks(currentUserLocation,quickScheduleStation).map((tk) => (
                       <button
                         key={tk}
                         onClick={() =>
@@ -3239,6 +2960,12 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                         className="group hover:bg-slate-50/50 transition-colors"
                       >
                         <td
+                          draggable={isReorderMode&&!isHmReadOnly&&!savingStaffOrder}
+                          onDragStart={event=>{setDraggedStaffId(staff.id);event.dataTransfer.setData('text/plain',staff.id);event.dataTransfer.effectAllowed='move';}}
+                          onDragEnd={()=>setDraggedStaffId(null)}
+                          onDragOver={event=>{if(isReorderMode&&draggedStaffId&&!savingStaffOrder)event.preventDefault();}}
+                          onDrop={event=>{event.preventDefault();if(draggedStaffId&&isReorderMode)void handleMoveStaff(draggedStaffId,'down',staff.id);setDraggedStaffId(null);}}
+                          title={isReorderMode?"拖曳姓名調整順序；也可使用上下按鈕":""}
                           className={`p-0 border-r border-b border-slate-200 sticky left-0 z-30 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)] transition-colors ${isReorderMode ? "bg-amber-50" : "bg-white"}`}
                         >
                           <div className="px-2 py-3 font-bold text-slate-800 flex items-center justify-between gap-1">
@@ -3270,6 +2997,8 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                                   onClick={() =>
                                     handleMoveStaff(staff.id, "up")
                                   }
+                                  disabled={savingStaffOrder}
+                                  aria-label={`上移 ${staff.name}`}
                                   className="p-1 hover:bg-amber-200 rounded text-amber-600 transition-colors"
                                 >
                                   <ChevronUp size={14} />
@@ -3278,6 +3007,8 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                                   onClick={() =>
                                     handleMoveStaff(staff.id, "down")
                                   }
+                                  disabled={savingStaffOrder}
+                                  aria-label={`下移 ${staff.name}`}
                                   className="p-1 hover:bg-amber-200 rounded text-amber-600 transition-colors"
                                 >
                                   <ChevronDown size={14} />
@@ -3297,9 +3028,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                           );
                           const isHoliday = isWeekend || !!holiday;
 
-                          const shift = shifts.find(
-                            (s) => s.userId === staff.id && s.date === date,
-                          );
+                          const shift = effectiveHMDisplayShift(staff,date,shifts);
                           const hasContent =
                             shift &&
                             (shift.station || shift.task || shift.location);
@@ -3508,287 +3237,16 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                 </table>
               </div>
 
-              {/* Inline Shift Edit Popup */}
-              {selectedCell && (
-                <div className="fixed inset-0 bg-black/20 backdrop-blur-sm flex items-center justify-center z-[150] p-4">
-                  <div className="bg-white rounded-xl shadow-2xl w-full max-w-sm border border-gray-100 animate-in zoom-in-95 duration-200 overflow-hidden flex flex-col max-h-[90vh]">
-                    <div className="px-5 py-4 border-b border-gray-100 flex justify-between items-center bg-teal-50/50">
-                      <div>
-                        <h3 className="font-bold text-gray-800 text-lg">
-                          分配任務 -{" "}
-                          {
-                            healthMgmtStaff.find(
-                              (s) => s.id === selectedCell.userId,
-                            )?.name
-                          }
-                        </h3>
-                        <p className="text-xs text-slate-500 mt-0.5">
-                          {selectedCell.date} •{" "}
-                          {
-                            ["日", "一", "二", "三", "四", "五", "六"][
-                              new Date(selectedCell.date).getDay()
-                            ]
-                          }
-                        </p>
-                      </div>
-                      <button
-                        onClick={() => setSelectedCell(null)}
-                        className="text-gray-400 hover:text-gray-600 bg-white p-1 rounded-full shadow-sm hover:shadow transition-all"
-                      >
-                        <X size={20} />
-                      </button>
-                    </div>
 
-                    <div className="p-5 space-y-4 overflow-y-auto flex-1">
-                      <div className="space-y-1.5">
-                        <label className="text-xs font-bold text-gray-500 uppercase flex justify-between">
-                          <span>崗位分配 (H, G, 櫃台...)</span>
-                          {editingShiftTask && (
-                            <span
-                              className="text-teal-600 cursor-pointer hover:underline"
-                              onClick={() => setEditingShiftTask("")}
-                            >
-                              清除
-                            </span>
-                          )}
-                        </label>
-                        <div className="flex flex-wrap gap-1.5 p-1 max-h-[300px] overflow-y-auto custom-scrollbar">
-                          {(selectedCell
-                            ? db.getHealthMgmtStations(hmEditorCampus(healthMgmtStaff.find(s=>s.id===selectedCell.userId)?.location,currentUserLocation))
-                            : hmStations
-                          ).map((st) => (
-                            <button
-                              key={st}
-                              onClick={() => {
-                                setEditingShiftTask(st);
-                                setEditingLeaveType("");
-                              }}
-                              className={
-                                "px-3 py-1.5 rounded-lg text-xs font-bold border transition-all " +
-                                (editingShiftTask === st
-                                  ? "bg-teal-500 text-white border-teal-600 shadow-sm"
-                                  : "bg-slate-50 text-gray-600 border-gray-200 hover:border-teal-300 hover:bg-white")
-                              }
-                            >
-                              {st}
-                            </button>
-                          ))}
-                          {/* 假：固定加在崗位選項尾端 */}
-                          <button
-                            onClick={() => {
-                              setEditingShiftTask(
-                                editingShiftTask === "假" ? "" : "假",
-                              );
-                              if (editingShiftTask !== "假") {
-                                setEditingShiftSubTask([]);
-                                setEditingShiftCustomTask("");
-                                setEditingShiftLocation("");
-                              } else {
-                                setEditingLeaveType("");
-                              }
-                            }}
-                            className={
-                              "px-3 py-1.5 rounded-lg text-xs font-bold border transition-all " +
-                              (editingShiftTask === "假"
-                                ? "bg-red-500 text-white border-red-600 shadow-sm"
-                                : "bg-rose-50 text-red-500 border-red-200 hover:border-red-400 hover:bg-white")
-                            }
-                          >
-                            假
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* 假別選擇器：只有選「假」時顯示 */}
-                      {editingShiftTask === "假" && (
-                        <div className="space-y-1.5">
-                          <label className="text-xs font-bold text-red-500 uppercase flex justify-between">
-                            <span>假別</span>
-                            {editingLeaveType && (
-                              <span
-                                className="text-gray-400 cursor-pointer hover:underline"
-                                onClick={() => setEditingLeaveType("")}
-                              >
-                                清除
-                              </span>
-                            )}
-                          </label>
-                          <div className="flex flex-wrap gap-1.5 p-1">
-                            {hmLeaveTypes.map((lt) => (
-                              <button
-                                key={lt}
-                                onClick={() =>
-                                  setEditingLeaveType(
-                                    lt === editingLeaveType ? "" : lt,
-                                  )
-                                }
-                                className={
-                                  "px-3 py-1.5 rounded-lg text-xs font-bold border transition-all " +
-                                  (editingLeaveType === lt
-                                    ? "bg-red-500 text-white border-red-600 shadow-sm"
-                                    : "bg-rose-50 text-red-600 border-red-200 hover:border-red-400 hover:bg-white")
-                                }
-                              >
-                                {lt}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-
-                      {/* 業務任務、地點、時段（假時隱藏） */}
-                      {editingShiftTask !== "假" && (
-                        <>
-                          <div className="space-y-1.5">
-                            <label className="text-xs font-bold text-gray-500 uppercase flex justify-between">
-                              <span>業務任務 (主控, 輔控...)</span>
-                              {editingShiftSubTask.length > 0 && (
-                                <span
-                                  className="text-indigo-600 cursor-pointer hover:underline"
-                                  onClick={() => setEditingShiftSubTask([])}
-                                >
-                                  清除
-                                </span>
-                              )}
-                            </label>
-                            <div className="flex flex-wrap gap-1.5 p-1 max-h-[300px] overflow-y-auto custom-scrollbar">
-                              {(selectedCell
-                                ? [...new Set([...db.getHealthMgmtTasks(hmEditorCampus(healthMgmtStaff.find(s=>s.id===selectedCell.userId)?.location,currentUserLocation)),...editingShiftSubTask])]
-                                : hmTasks
-                              ).map((tk) => (
-                                <button
-                                  key={tk}
-                                  onClick={() =>
-                                    setEditingShiftSubTask((prev) =>
-                                      prev.includes(tk)
-                                        ? prev.filter((t) => t !== tk)
-                                        : [...prev, tk],
-                                    )
-                                  }
-                                  className={
-                                    "px-3 py-1.5 rounded-lg text-xs font-bold border transition-all " +
-                                    (editingShiftSubTask.includes(tk)
-                                      ? "bg-indigo-500 text-white border-indigo-600 shadow-sm"
-                                      : "bg-slate-50 text-gray-600 border-gray-200 hover:border-indigo-300 hover:bg-white")
-                                  }
-                                >
-                                  {tk}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-
-                          <div className="space-y-1.5">
-                            <label className="text-xs font-bold text-gray-500 uppercase flex justify-between">
-                              <span>地點標記 (Location)</span>
-                              {editingShiftLocation && (
-                                <span
-                                  className="text-indigo-600 cursor-pointer hover:underline"
-                                  onClick={() => setEditingShiftLocation("")}
-                                >
-                                  清除
-                                </span>
-                              )}
-                            </label>
-                            <div className="flex flex-wrap gap-1.5 p-1 max-h-[300px] overflow-y-auto custom-scrollbar">
-                              {LOCATIONS.map((loc) => (
-                                <button
-                                  key={loc}
-                                  onClick={() => setEditingShiftLocation(loc)}
-                                  className={
-                                    "px-3 py-1.5 rounded-lg text-xs font-bold border transition-all " +
-                                    (editingShiftLocation === loc
-                                      ? "bg-slate-800 text-white border-slate-900 shadow-sm"
-                                      : "bg-slate-50 text-gray-600 border-gray-200 hover:border-slate-400 hover:bg-white")
-                                  }
-                                >
-                                  {loc}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-
-                          <div className="space-y-1.5">
-                            <label className="text-xs font-bold text-gray-500 uppercase flex justify-between">
-                              <span>工作時段 (選填)</span>
-                              {editingShiftTime && (
-                                <span
-                                  className="text-teal-600 cursor-pointer hover:underline"
-                                  onClick={() => setEditingShiftTime("")}
-                                >
-                                  清除
-                                </span>
-                              )}
-                            </label>
-                            <div className="flex flex-wrap gap-1.5 p-1 mb-2">
-                              {(selectedCell
-                                ? hmEditorTimeOptions(
-                                    db.getHealthMgmtTimes(hmEditorCampus(healthMgmtStaff.find(s=>s.id===selectedCell.userId)?.location,currentUserLocation)),
-                                    editingShiftTime,
-                                  )
-                                : hmEditorTimeOptions(hmTimes,editingShiftTime)
-                              ).map((time) => (
-                                <button
-                                  key={time}
-                                  onClick={() => setEditingShiftTime(time)}
-                                  className={
-                                    "px-3 py-1.5 rounded-lg text-[10px] font-bold border transition-all " +
-                                    (editingShiftTime === time
-                                      ? "bg-teal-500 text-white border-teal-600 shadow-sm"
-                                      : "bg-slate-50 text-gray-600 border-gray-200 hover:border-teal-300 hover:bg-white")
-                                  }
-                                >
-                                  {time}
-                                </button>
-                              ))}
-                            </div>
-                            <input
-                              type="text"
-                              value={editingShiftTime}
-                              onChange={(e) =>
-                                setEditingShiftTime(e.target.value)
-                              }
-                              placeholder="自訂時段 (例: 08:00-16:00)"
-                              className="w-full px-4 py-2 bg-slate-50 border border-gray-200 rounded-lg text-sm font-medium focus:ring-2 focus:ring-teal-500 outline-none transition-all"
-                            />
-                          </div>
-
-                          <div className="space-y-1.5">
-                            <label className="text-xs font-bold text-gray-500 uppercase">
-                              自訂業務任務
-                            </label>
-                            <input
-                              type="text"
-                              value={editingShiftCustomTask}
-                              onChange={(e) =>
-                                setEditingShiftCustomTask(e.target.value)
-                              }
-                              placeholder="自訂任務名稱"
-                              className="w-full px-4 py-2 bg-slate-50 border border-gray-200 rounded-lg text-sm font-medium focus:ring-2 focus:ring-teal-500 outline-none transition-all"
-                            />
-                          </div>
-                        </>
-                      )}
-
-                      <div className="pt-2">
-                        <button
-                          onClick={handleSavePopup}
-                          className="w-full bg-teal-600 text-white font-bold py-3 rounded-xl hover:bg-teal-700 transition-colors shadow-sm"
-                        >
-                          確認儲存
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              )}
             </div>
           </div>
         ) : activeTab === "station" ? (
           /* Station View Tab */
           <div className="bg-white rounded-xl shadow-sm border border-slate-200 flex flex-col h-full overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3"><div><h3 className="text-sm font-bold text-slate-800">{isDazhiStationOverview?"大直站點總覽":"健管崗位總覽"}</h3><p className="mt-1 text-xs text-slate-500">依站點查看每日安排・多任務分列呈現{!isHmReadOnly?"・點選姓名可編輯":""}</p></div><span className="text-[11px] text-slate-500">任務分色・緊湊月曆</span></div>
             <div className="flex-1 overflow-auto bg-slate-50 relative pb-20">
-              <table className="w-full min-w-max border-collapse relative">
+              <table className="w-full min-w-[720px] table-fixed border-collapse relative">
+                <colgroup><col style={{width:96}}/>{dateRange.map(date=><col key={date}/>)}</colgroup>
                 <thead>
                   <tr>
                     <th className="sticky top-0 left-0 z-40 bg-slate-100 p-2 w-[120px] text-left text-xs font-black text-slate-700 border-b border-r border-slate-200 shadow-[4px_0_8px_rgba(0,0,0,0.02)]">
@@ -3804,7 +3262,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                       return (
                         <th
                           key={`head-${idx}`}
-                          className={`sticky top-0 z-20 p-2 border-b border-r border-slate-200 text-center w-10 ${
+                          className={`sticky top-0 z-20 px-0.5 py-1 border-b border-r border-slate-200 text-center  ${
                             isHoliday
                               ? "bg-red-50 text-red-600"
                               : isWeekend
@@ -3834,8 +3292,8 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                       return (
                         <React.Fragment key={`group-${groupId}`}>
                           <tr>
-                            <td className={`px-3 py-2 text-xs font-bold border-b sticky left-0 z-30 whitespace-nowrap ${hmGroupStyle(groupId)}`}>
-                              {groupLabel}
+                            <td className={`px-2 py-2 text-[11px] font-bold border-b sticky left-0 z-10 whitespace-normal ${hmGroupStyle(groupId)}`}>
+                              {isDazhiStationOverview ? <button type="button" aria-expanded={!!dazhiOverviewExpanded[groupId]} onClick={()=>setDazhiOverviewExpanded(previous=>({...previous,[groupId]:!previous[groupId]}))} className="flex w-full items-center gap-1 text-left leading-snug"><span aria-hidden="true">{dazhiOverviewExpanded[groupId] ? "▾" : "▸"}</span>{groupLabel}</button> : groupLabel}
                             </td>
                             {dateRange.map((dStr, idx) => {
                               const dStats = db.getDailyStats(dStr);
@@ -3868,7 +3326,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                               return (
                                 <td
                                   key={`group-stats-${idx}`}
-                                  className={`px-1 py-1 text-center border-b ${hmGroupStyle(groupId)}`}
+                                  className={`px-1 py-2 text-center border-b ${hmGroupStyle(groupId)}`}
                                 >
                                   {valStr ? (
                                     <div className="inline-block bg-white/80 border border-slate-200 text-teal-700 text-[10px] font-bold px-1.5 py-0.5 rounded shadow-sm leading-none">
@@ -3879,15 +3337,14 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                               );
                             })}
                           </tr>
-                          {Object.keys(groupData)
-                            .sort()
+                          {(!isDazhiStationOverview || dazhiOverviewExpanded[groupId]) && (isDazhiStationOverview&&HM_STATION_ROWS[groupId]?HM_STATION_ROWS[groupId]:Object.keys(groupData).sort())
                             .map((station) => (
                               <tr
                                 key={`station-${groupId}-${station}`}
                                 className="hover:bg-slate-50 transition-colors group"
                               >
-                                <td className="sticky left-0 z-30 bg-white group-hover:bg-slate-50 p-2 w-[120px] text-left text-xs font-bold text-slate-700 border-b border-r border-slate-200 shadow-[4px_0_8px_rgba(0,0,0,0.02)] whitespace-nowrap">
-                                  {station}
+                                <td className={`sticky left-0 z-10 w-[96px] px-2 py-2 text-left text-xs font-bold border-b border-r shadow-[2px_0_5px_rgba(15,23,42,0.04)] whitespace-nowrap ${hmTaskStyle(station,groupId)}`}>
+                                  <button type="button" disabled={isHmReadOnly} onClick={()=>setSitePicker({group:groupId,row:station,date:dateRange.includes(statsViewDate)?statsViewDate:dateRange[0]})} className="w-full text-left disabled:cursor-default" title={isHmReadOnly?station:'選擇日期與人員'}>{station}{!isHmReadOnly&&<span className="ml-1 text-[10px] opacity-60">＋</span>}</button>
                                 </td>
                                 {dateRange.map((dStr, idx) => {
                                   const cellData =
@@ -3907,43 +3364,37 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                                   return (
                                     <td
                                       key={`cell-${idx}`}
-                                      className={`p-1 border-b border-r border-slate-200 text-center align-top relative min-w-[40px] ${
+                                      className={`px-0.5 py-1 border-b border-r border-slate-100 text-center align-top relative  ${
                                         isHoliday || isWeekend
                                           ? "bg-slate-50/50"
                                           : "bg-white"
                                       }`}
                                     >
-                                      <div className="flex flex-col gap-1 items-center">
+                                      <div className="flex min-h-[28px] flex-col gap-1 items-stretch">{sortedCellData.length===0&&isHmReadOnly&&<span className="py-2 text-xs text-slate-300" aria-label="尚無安排">—</span>}
                                         {sortedCellData.map((item, i) => {
-                                          const badgeInfo = getTaskBadge(
-                                            item.task,
-                                          );
                                           const isOff = groupId === "OFF";
-                                          const specialTaskLabel = hmSpecialTaskLabel(item.task);
+                                          const specialTaskLabel = hmSpecialTaskLabel(item.task).split("／").filter(label=>label!=="專").join("／");
 
                                           return (
-                                            <div
+                                            <button
+                                              type="button"
+                                              disabled={isHmReadOnly}
+                                              onClick={()=>void handleCellClick(item.user.id,dStr,true)}
+                                              aria-label={`${item.user.name} ${dStr} ${isHmReadOnly ? "排班" : "編輯排班"}`}
                                               key={`item-${i}`}
-                                              className={`flex items-center text-[10px] md:text-[11px] font-bold leading-tight pl-0.5 pr-1 py-0.5 rounded shadow-sm truncate ${specialTaskLabel === "專／英" ? "max-w-[72px] md:max-w-[96px]" : "max-w-[50px] md:max-w-[80px]"} w-full border-y border-r border-slate-200 ${isOff ? "bg-slate-100 border-l border-slate-200 text-slate-500" : badgeInfo ? `bg-white border-l-[3px] ${badgeInfo.borderClass} text-slate-700` : "bg-white border-l border-slate-200 text-slate-700"}`}
-                                              title={`${item.user.name} (${item.task.join(", ")})`}
+                                              className={`flex w-full flex-col items-stretch gap-0 whitespace-nowrap rounded border px-0.5 py-1 text-xs xl:text-sm font-bold leading-tight shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 disabled:cursor-default ${isOff ? "border-slate-200 bg-slate-100 text-slate-500" : `${hmTaskStyle(station,groupId)} ${!isHmReadOnly?"hover:brightness-95 hover:shadow-md":""}`}`}
+                                              title={`${item.user.name} (${item.task.join(", ")})${item.location?`・${item.location}`:""}`}
                                             >
-                                              {specialTaskLabel && !isOff ? (
-                                                <span className="mr-px flex shrink-0 items-center font-black">
-                                                  {specialTaskLabel.split("／").map(label => <span key={label} className={label === "英" ? "text-red-600" : "text-violet-700"}>[{label}]</span>)}
-                                                </span>
-                                              ) : badgeInfo && !isOff && (
-                                                <span
-                                                  className={`${badgeInfo.textClass} scale-[0.8] origin-left mr-px shrink-0 font-black`}
-                                                >
-                                                  [{badgeInfo.label}]
-                                                </span>
-                                              )}
+                                              {station==='其它'&&<span className="whitespace-normal text-[9px] leading-tight">{hmOtherTasks(groupId,item.task).join('／')}</span>}
+                                              {isDazhiStationOverview && item.location==='北投' && !isOff && <span className="text-[9px] leading-tight font-bold text-slate-600">北投</span>}
+                                              {specialTaskLabel && !isOff && <span className="flex justify-center text-[8px] font-black">{specialTaskLabel.split("／").map(label=><span key={label} className={label==='英'?'text-red-600':'text-violet-700'}>[{label}]</span>)}</span>}
                                               <span className="truncate flex-1 text-center">
                                                 {item.user.name.slice(-2)}
                                               </span>
-                                            </div>
+                                            </button>
                                           );
                                         })}
+                                        {!isHmReadOnly&&<button type="button" onClick={()=>setSitePicker({group:groupId,row:station,date:dStr})} aria-label={`${dStr} ${station} 選擇人員`} className="rounded py-0.5 text-[10px] text-slate-400 hover:bg-teal-50 hover:text-teal-700">＋</button>}
                                       </div>
                                     </td>
                                   );
@@ -3965,7 +3416,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
               </div>
               <div className="flex items-center gap-2">
                 <span className="w-3 h-3 bg-white border border-slate-200 rounded-sm"></span>{" "}
-                <span>已排班人員</span>
+                <span>{isHmReadOnly ? "已排班人員" : "點選人員可編輯當日排班；未排程僅表示尚未安排，不代表缺勤"}</span>
               </div>
             </div>
           </div>

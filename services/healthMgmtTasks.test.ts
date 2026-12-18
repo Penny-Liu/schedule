@@ -44,3 +44,28 @@ describe('health management time options across workplaces',()=>{
   expect(hmEditorTimeOptions(['08:00-16:00','08:00-16:00','  '],'')).toEqual(['08:00-16:00']);
  });
 });
+
+describe('station-specific task presets',()=>{
+ it('shares H/HA in Dazhi, keeps G and A separate and retains project',()=>{
+  db.settings={...original,healthMgmtTasksByStation:undefined};
+  expect(db.getHealthMgmtStationTasks('大直','H')).toEqual(db.getHealthMgmtStationTasks('大直','HA'));
+  expect(db.getHealthMgmtStationTasks('大直','H')).toContain('套組合對');
+  expect(db.getHealthMgmtStationTasks('大直','G')).toContain('診4');
+  expect(db.getHealthMgmtStationTasks('大直','G')).not.toContain('麻1');
+  expect(db.getHealthMgmtStationTasks('大直','A')).toContain('麻1');
+  expect(db.getHealthMgmtStationTasks('大直','A')).not.toContain('診1');
+  expect(db.getHealthMgmtStationTasks('大直','M')).toEqual(['早班','晚班','專案']);
+  expect(db.getHealthMgmtStationTasks('大直','假')).toEqual([]);
+ });
+ it('saves one campus/station without changing others and rolls back a failed save',async()=>{
+  db.settings={...original,healthMgmtTasksByStation:{北投:{H:['北投任務']},大直:{G:['診4']}}};
+  const save=vi.spyOn(db,'saveSettings').mockResolvedValue({error:null});
+  await db.updateHealthMgmtStationTasks('大直','HA',['問1','問1']);
+  expect(db.getHealthMgmtStationTasks('大直','H')).toEqual(['問1','專案']);
+  expect(db.getHealthMgmtStationTasks('大直','G')).toEqual(['診4','專案']);
+  expect(db.getHealthMgmtStationTasks('北投','H')).toEqual(['北投任務','專案']);
+  save.mockResolvedValue({error:{message:'denied'} as any});
+  await expect(db.updateHealthMgmtStationTasks('大直','H',['錯誤'])).rejects.toThrow('儲存失敗');
+  expect(db.getHealthMgmtStationTasks('大直','H')).toEqual(['問1','專案']);
+ });
+});

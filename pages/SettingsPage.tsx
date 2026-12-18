@@ -1,3 +1,4 @@
+import StationTaskSettings from "../components/healthMgmt/StationTaskSettings";
 import ReadDiagnostics from '../components/settings/ReadDiagnostics';
 import {usePageRecovery} from "../hooks/usePageRecovery";
 import {fetchOperationLogPage,canReadOperationLogs,type LogCursor} from "../services/operationLogPages";
@@ -2089,64 +2090,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ currentUser }) => {
               </div>
             )}
 
-            {/* Health Management Task Management */}
-            {canManageHealthMgmt && (
-              <div className="bg-white rounded-xl shadow-[0_2px_12px_rgba(0,0,0,0.03)] border border-gray-100 overflow-hidden flex flex-col h-fit">
-                <div className="px-6 py-4 border-b border-gray-100 flex justify-between items-center bg-gray-50/50">
-                  <div>
-                    <h3 className="font-bold text-gray-800 flex items-center gap-2">
-                      {hmLocation}健管業務任務管理 (主管專用)
-                      <span className="text-xs font-semibold text-gray-500 px-2 py-0.5 bg-white border rounded-full">
-                        {hmTasks.length}
-                      </span>
-                    </h3>
-                  </div>
-
-                  <form onSubmit={handleAddHmTask} className="flex gap-2">
-                    <input
-                      type="text"
-                      value={newHmTask}
-                      onChange={(e) => setNewHmTask(e.target.value)}
-                      placeholder="輸入新任務..."
-                      className="w-40 px-3 py-1.5 border border-gray-200 rounded-lg text-sm focus:ring-2 focus:ring-teal-500 outline-none shadow-sm transition-all"
-                    />
-                    <button
-                      type="submit"
-                      className="bg-teal-600 hover:bg-teal-700 text-white px-3 py-1.5 rounded-lg transition-colors flex items-center text-sm font-medium"
-                    >
-                      <Plus size={16} />
-                    </button>
-                  </form>
-                </div>
-
-                <div className="p-4 flex flex-wrap gap-2 max-h-[250px] overflow-y-auto">
-                  {hmTasks.map((task) => (
-                    <div
-                      key={task}
-                      className="flex items-center gap-2 bg-slate-50 border border-slate-200 px-3 py-1.5 rounded-lg group hover:border-teal-300 transition-colors"
-                    >
-                      <span className="text-sm font-bold text-slate-700">
-                        {task}
-                      </span>
-                      <button
-                        type="button"
-                        disabled={task==="專案"}
-                        title={task==="專案"?"兩院共用固定任務":"刪除任務"}
-                        onClick={() => handleDeleteHmTask(task)}
-                        className="text-slate-300 hover:text-red-500 transition-colors opacity-0 group-hover:opacity-100"
-                      >
-                        <X size={14} />
-                      </button>
-                    </div>
-                  ))}
-                  {hmTasks.length === 0 && (
-                    <div className="w-full text-center py-4 text-gray-400 text-sm italic">
-                      尚未設定健管任務
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
+            {canManageHealthMgmt && <StationTaskSettings campus={hmLocation} stations={hmStations}/>}
 
             {/* Health Management Sync Task 1 */}
             {canManageHealthMgmt && (

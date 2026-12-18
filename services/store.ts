@@ -1,3 +1,4 @@
+import {inheritHMCycleOrder,orderHMStations} from './healthMgmtRoster';
 import {normalizeLeaveRejectionReason} from './leaveRejection';
 import {departmentGroup,departmentPerson,departmentKey,hmShiftPatch,doctorShiftPatch,departmentWriteError,validateDepartmentReceipt,mergeDepartmentReceipt,type DepartmentGroup,type DepartmentModule,type DepartmentRow} from "./departmentShiftWrites";
 import {shiftWriteChange,leaveShiftVersions,decodeShift,shiftWriteError,mergeCommittedShifts,shiftKey,validateShiftReceipt,type ShiftChange} from "./versionedShiftWrites";
@@ -5,7 +6,7 @@ import {validateRadiographerShiftBatch} from "./shiftChangeReview";
 import {ScopedRealtime} from "./scopedRealtime";
 import {pageRealtimeTables} from "./realtimeScope";
 import {dataUserKey,landingPage,pageDataPlan,pageDateWindow,workloadMonthFilter,visibleMonthKeys} from "./pageDataPlan";
-import {withHMRequiredTasks} from "./healthMgmtTasks";
+import {hmStationTasks,hmTaskStationKey,withHMRequiredTasks} from "./healthMgmtTasks";
 import { mergeStatisticsRanges, missingStatisticsRanges, type StatisticsRange } from "./statisticsCoverage";
 import { validatePreLeavePriority } from "./preLeavePriority";
 import {
@@ -2955,7 +2956,7 @@ class Store {
   getHealthMgmtStations(location?: string): string[] {
     const byLoc = this.settings.healthMgmtStationsByLocation;
     if (location && byLoc && byLoc[location]) {
-      return byLoc[location];
+      return orderHMStations(byLoc[location]);
     }
     // Fallback or aggregate
     if (byLoc) {
@@ -2994,6 +2995,19 @@ class Store {
     if(location&&byLoc?.[location])return withHMRequiredTasks(byLoc[location]);
     const all=byLoc?Object.values(byLoc).flat():[];
     return withHMRequiredTasks(all.length?all:this.settings.healthMgmtTasks||["主控","輔控","晚班","排班","call班"]);
+  }
+
+  getHealthMgmtStationTasks(location:string,station:string):string[]{
+    return hmStationTasks(location,station,this.settings.healthMgmtTasksByStation?.[location],this.getHealthMgmtTasks(location));
+  }
+  async updateHealthMgmtStationTasks(location:string,station:string,tasks:string[]){
+    const previous=this.settings.healthMgmtTasksByStation;
+    const key=hmTaskStationKey(station,location);if(!key||key==='假')throw new Error('請選擇有效崗位');
+    const value=[...new Set(tasks.map(task=>task.trim()).filter(Boolean))];
+    this.settings.healthMgmtTasksByStation={...previous,[location]:{...previous?.[location],[key]:value}};
+    const {error}=await this.saveSettings();
+    if(error){this.settings.healthMgmtTasksByStation=previous;this.notifyListeners();throw new Error(`健管崗位任務儲存失敗：${error.message}`);}
+    this.notifyListeners();
   }
 
   async updateHealthMgmtTasks(tasks: string[], location?: string) {
@@ -3058,7 +3072,8 @@ class Store {
   }
 
   getHealthMgmtCycles(): RosterCycle[] {
-    return this.settings.healthMgmtCycles || [];
+    const cycles=this.settings.healthMgmtCycles || [];
+    return cycles.map(cycle=>inheritHMCycleOrder(cycle,cycles));
   }
 
   async addHealthMgmtCycle(cycle: RosterCycle) {
@@ -3070,10 +3085,10 @@ class Store {
 
   async updateHealthMgmtCycle(id: string, updates: Partial<RosterCycle>) {
     if (!this.settings.healthMgmtCycles) return;
-    this.settings.healthMgmtCycles = this.settings.healthMgmtCycles.map((c) =>
-      c.id === id ? { ...c, ...updates } : c,
-    );
-    await this.saveSettings();
+    const previous=this.settings.healthMgmtCycles;
+    this.settings.healthMgmtCycles = previous.map((c) => c.id === id ? { ...c, ...updates } : c);
+    const {error}=await this.saveSettings();
+    if(error){this.settings.healthMgmtCycles=previous;this.notifyListeners();throw new Error(`健管週期儲存失敗：${error.message}`);}
     this.notifyListeners();
   }
 
