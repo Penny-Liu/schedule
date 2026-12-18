@@ -462,6 +462,7 @@ export interface SystemSettings {
   healthMgmtTasks?: string[]; // New: List of health management tasks
   healthMgmtTimes?: string[]; // Global fallback
   healthMgmtStationsByLocation?: Record<string, string[]>; // New: Location-based stations
+  healthMgmtTasksByStation?: Record<string, Record<string, string[]>>; // Campus -> station -> tasks
   healthMgmtTasksByLocation?: Record<string, string[]>; // New: Location-based tasks
   healthMgmtTimesByLocation?: Record<string, string[]>; // New: Location-based times
   healthMgmtCycles?: RosterCycle[]; // New: Independent cycles for HM

@@ -15,7 +15,7 @@ describe('health management scheduling and statistics navigation',()=>{
  });
  it('keeps statistics and staff management out of the schedule navigation',()=>{
   const html=renderToStaticMarkup(<HealthMgmtPage currentUser={user}/>);
-  expect(html).toContain('健管排班總覽');expect(html).toContain('今日崗位');
+  expect(html).toContain('健管排班總覽');expect(html).toContain('今日崗位');expect(html).not.toContain('title="麻護排班"');
   expect(html).not.toContain('title="健管統計數據"');expect(html).not.toContain('title="健管人員管理"');
  });
  it('provides statistics, staff and personal cycles in the separate section',()=>{
