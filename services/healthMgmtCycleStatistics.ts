@@ -1,10 +1,10 @@
+import {isHMWorkingStation} from './healthMgmtAttendance';
 import type {HealthMgmtStaff,HealthMgmtShift,Holiday,RosterCycle} from '../types';
 import {effectiveHMCycle,hmCycleDates,type HMCampus,type HMPersonalCycle} from './healthMgmtPersonalCycles';
 import {hmShiftCampus,isHMHomeStaff,selectHMPeriodStaff} from './healthMgmtRoster';
 import {hmTaskNames} from './healthMgmtProject';
 export type HMStatisticsScope='person'|'campus';
 const baseStation=(station:string)=>station.trim().replace(/^\S*:\S*\s+/, '');
-const isWorking=(station:string)=>!!station&&!/^(?:假|休|V|E|補|病|特|外)(?:$|[\s（(])/.test(station);
 const endoscopy=(station:string)=>/^(?:G(?:$|[^A-Z])|腸胃|內視鏡|診[1-4]|POR|洗滌|洗流|流動)/.test(station);
 export function calculateHMCycleStatistics(staff:HealthMgmtStaff[],shifts:HealthMgmtShift[],stations:string[],holidays:Holiday[],dates:string[],campus:string,cycle:RosterCycle|undefined,overrides:HMPersonalCycle[],scope:HMStatisticsScope='campus'){
  const byPersonDate=new Map<string,HealthMgmtShift[]>();
@@ -16,7 +16,7 @@ export function calculateHMCycleStatistics(staff:HealthMgmtStaff[],shifts:Health
   const counts:Record<string,number>={},roleCounts:Record<string,number>={主控:0,輔控:0,晚班:0,call班:0,排班:0,外流動:0},campusCounts:Record<string,number>={北投:0,大直:0,未指定:0};let total=0,weekday=0,holidayCount=0;
   for(const date of effective.dates.filter(date=>(!person.hireDate||date>=person.hireDate)&&(!person.terminationDate||date<=person.terminationDate))){
    // Count a person once per working day, including legacy duplicate rows only once per role/station.
-   const rows=(byPersonDate.get(JSON.stringify([person.id,date]))||[]).filter(s=>allCampuses||campus==='全部'||hmShiftCampus(s,person)===campus).filter(s=>isWorking(baseStation(s.station||'')));
+   const rows=(byPersonDate.get(JSON.stringify([person.id,date]))||[]).filter(s=>allCampuses||campus==='全部'||hmShiftCampus(s,person)===campus).filter(s=>isHMWorkingStation(s.station));
    if(!rows.length)continue;
    total++;const day=new Date(date+'T12:00:00').getDay();
    if(day===0||day===6||holidays.some(h=>h.date===date&&(h.type==='NATIONAL'||h.type==='CLOSED')))holidayCount++;else weekday++;

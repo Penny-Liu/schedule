@@ -1,3 +1,5 @@
+import {hmTaskDisplay,hmLeaveTaskParts,hmLeaveTask} from "../services/healthMgmtTaskDisplay";
+import {countHMWorkingDays} from '../services/healthMgmtAttendance';
 import {HM_STATION_ROWS,hmTaskRows,hmOtherTasks,hmSiteAssignment} from '../services/healthMgmtStationRows';
 import {hmTaskStyle,hmGroupStyle} from "../components/healthMgmt/healthMgmtStyles";
 import {beginReportExport,reportReadLabel} from "../services/reportExportGuard";
@@ -253,6 +255,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
     date: string;
     reviewed?: HealthMgmtShift[];
   } | null>(null);
+  const [stationEditMode,setStationEditMode]=useState(false);
   const [editingShiftTime, setEditingShiftTime] = useState("");
   const [editingShiftTask, setEditingShiftTask] = useState(""); // This will map to 'station' (崗位)
   const [editingShiftSubTask, setEditingShiftSubTask] = useState<string[]>([]); // multi-select tasks
@@ -551,7 +554,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
   };
 
   const handleCellClick = async (userId: string, date: string, openEditor = false) => {
-    if (isHmReadOnly) return;
+    if (isHmReadOnly || (activeTab==='station'&&!stationEditMode)) return;
 
     try {
       if (isQuickScheduleMode && !openEditor) {
@@ -589,10 +592,11 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
             setEditingShiftTask("");
           }
           // 假：task 是假別，特別處理
-          if (existing.station === "假") {
-            setEditingLeaveType(existing.task || "");
+          if (existing.station?.trim().replace(/^\S*:\S*\s+/, '') === "假") {
+            const leave=hmLeaveTaskParts(existing.task,hmLeaveTypes);
+            setEditingLeaveType(leave.leave);
             setEditingShiftSubTask([]);
-            setEditingShiftCustomTask("");
+            setEditingShiftCustomTask(leave.custom);
           } else if (existing.task) {
             const parts = existing.task
               .split(",")
@@ -618,9 +622,10 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
           setEditingShiftLocation(existing.location || ""); // Load location
         } else {
           setEditingShiftTime("");
+          setEditingShiftCustomTask("");
           const person=healthMgmtStaff.find(s=>s.id===userId);
           setEditingShiftTask(person&&hmSundayOff(person,date)?"假":"");
-          setEditingLeaveType(person&&hmSundayOff(person,date)?"休假":"");
+          setEditingLeaveType(person&&hmSundayOff(person,date)?"off":"");
           setEditingShiftSubTask([]);
           setEditingShiftLocation("");
         }
@@ -634,7 +639,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
   };
 
   const handleSavePopup = async () => {
-    if (!selectedCell) return;
+    if (!selectedCell || isHmReadOnly || (activeTab==='station'&&!stationEditMode)) return;
 
     try {
       let finalStation = editingShiftTask;
@@ -645,7 +650,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
       // 假：task 存假別，跳過一般 task 邏輯
       let finalTask: string | undefined;
       if (editingShiftTask === "假") {
-        finalTask = editingLeaveType || undefined;
+        finalTask = hmLeaveTask(editingLeaveType,editingShiftCustomTask);
       } else {
         const taskParts = [...editingShiftSubTask];
         if (editingShiftCustomTask.trim()) {
@@ -1754,8 +1759,11 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
   const isDazhiStationOverview = (adminLocationView === "全部" ? currentUserLocation : adminLocationView) === "大直";
   const [dazhiOverviewExpanded, setDazhiOverviewExpanded] = useState<Record<string, boolean>>({H:true,UNPLANNED:true});
   const [sitePicker,setSitePicker]=useState<{group:string;row:string;date:string}|null>(null);
+  const canEditStation=activeTab==='station'&&stationEditMode&&!isHmReadOnly;
+  useEffect(()=>{setStationEditMode(false);setSitePicker(null);setSelectedCell(null);},[activeTab,currentUser.id,currentUserLocation,adminLocationView,selectedCycleId,dateRange[0],dateRange.at(-1)]);
+
   const chooseSitePerson=async(userId:string)=>{
-    if(!sitePicker||isHmReadOnly)return;
+    if(!sitePicker||!canEditStation)return;
     const {group,row,date}=sitePicker;
     await handleCellClick(userId,date,true);
     const existing=shifts.find(shift=>shift.userId===userId&&shift.date===date);
@@ -1844,6 +1852,22 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
       }
     });
 
+    // Legacy duplicate records must not place an already assigned person in Other.
+    const namedByDate=new Map<string,Set<string>>();
+    for(const [group,rows] of Object.entries(assignments)){
+      if(['OFF','UNPLANNED'].includes(group))continue;
+      for(const [row,days] of Object.entries(rows)){
+        if(['其它','未排班人員'].includes(row))continue;
+        for(const [date,people] of Object.entries(days)){
+          const named=namedByDate.get(date)||new Set<string>();
+          people.forEach(person=>named.add(person.user.id));namedByDate.set(date,named);
+        }
+      }
+    }
+    for(const rows of Object.values(assignments))if(rows['其它']){
+      for(const date of Object.keys(rows['其它']))rows['其它'][date]=rows['其它'][date].filter(person=>!namedByDate.get(date)?.has(person.user.id));
+    }
+
     for (const person of healthMgmtStaff) {
       if (currentLoc !== "全部" && person.location !== currentLoc) continue;
       if (isDazhiStationOverview && ["醫檢師","藥師"].includes(person.designation||"")) continue;
@@ -1852,7 +1876,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
         const shift=effectiveHMDisplayShift(person,date,shifts);
         if (!shift?.id.startsWith('default-sunday:')) continue;
         assignments.OFF ??= {}; assignments.OFF["假"] ??= {}; assignments.OFF["假"][date] ??= [];
-        assignments.OFF["假"][date].push({user:person,task:["休假"]});
+        assignments.OFF["假"][date].push({user:person,task:["off"]});
       }
     }
     if(isDazhiStationOverview){
@@ -1872,7 +1896,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
   return (
     <div className="p-2 md:p-3 w-full h-full flex flex-col overflow-hidden bg-slate-50">
       <ScheduleWriteError error={scheduleWriteError} onClose={()=>setScheduleWriteError("")} onReload={()=>void db.requestPageRecovery("manual").then(()=>{if(!db.getPageRecoveryStatus().error)setScheduleWriteError("");})}/>
-      {sitePicker&&!isHmReadOnly&&<div className="fixed inset-0 z-[160] flex items-center justify-center bg-slate-900/30 p-4"><section role="dialog" aria-modal="true" aria-label="選擇站點人員" className="max-h-[85vh] w-full max-w-md overflow-auto rounded-2xl bg-white p-5 shadow-xl"><div className="flex items-center justify-between"><h3 className="font-bold text-slate-800">{sitePicker.row}・選擇人員</h3><button type="button" onClick={()=>setSitePicker(null)} className="rounded border px-2 py-1 text-xs">關閉</button></div><label className="mt-3 flex items-center gap-2 text-sm">日期<select aria-label="站點排班日期" value={sitePicker.date} onChange={event=>setSitePicker({...sitePicker,date:event.target.value})} className="rounded border p-2">{dateRange.map(date=><option key={date} value={date}>{date}</option>)}</select></label><p className="my-3 text-xs text-slate-500">選人後開啟分配任務視窗，確認儲存後才會更動班表。已排班者會顯示目前安排。</p><div className="grid grid-cols-2 gap-2">{activeHealthMgmtStaff.filter(person=>(!person.hireDate||person.hireDate<=sitePicker.date)&&(!person.terminationDate||person.terminationDate>=sitePicker.date)).map(person=>{const shift=effectiveHMDisplayShift(person,sitePicker.date,shifts);return <button key={person.id} type="button" onClick={()=>void chooseSitePerson(person.id)} className="rounded-lg border border-slate-200 p-3 text-left hover:border-teal-400 hover:bg-teal-50"><span className="text-sm font-bold">{person.name}</span><span className="mt-1 block text-[11px] text-slate-500">{shift?.station||'未排程'}{shift?.task?`・${shift.task}`:''}</span></button>;})}</div></section></div>}
+      {sitePicker&&canEditStation&&<div className="fixed inset-0 z-[160] flex items-center justify-center bg-slate-900/30 p-4"><section role="dialog" aria-modal="true" aria-label="選擇站點人員" className="max-h-[85vh] w-full max-w-md overflow-auto rounded-2xl bg-white p-5 shadow-xl"><div className="flex items-center justify-between"><h3 className="font-bold text-slate-800">{sitePicker.row}・選擇人員</h3><button type="button" onClick={()=>setSitePicker(null)} className="rounded border px-2 py-1 text-xs">關閉</button></div><label className="mt-3 flex items-center gap-2 text-sm">日期<select aria-label="站點排班日期" value={sitePicker.date} onChange={event=>setSitePicker({...sitePicker,date:event.target.value})} className="rounded border p-2">{dateRange.map(date=><option key={date} value={date}>{date}</option>)}</select></label><p className="my-3 text-xs text-slate-500">選人後開啟分配任務視窗，確認儲存後才會更動班表。已排班者會顯示目前安排。</p><div className="grid grid-cols-2 gap-2">{activeHealthMgmtStaff.filter(person=>(!person.hireDate||person.hireDate<=sitePicker.date)&&(!person.terminationDate||person.terminationDate>=sitePicker.date)).map(person=>{const shift=effectiveHMDisplayShift(person,sitePicker.date,shifts);return <button key={person.id} type="button" onClick={()=>void chooseSitePerson(person.id)} className="rounded-lg border border-slate-200 p-3 text-left hover:border-teal-400 hover:bg-teal-50"><span className="text-sm font-bold">{person.name}</span><span className="mt-1 block text-[11px] text-slate-500">{shift?.station||'未排程'}{shift?.task?`・${shift.task}`:''}</span></button>;})}</div></section></div>}
               {/* Inline Shift Edit Popup */}
               {selectedCell && (
                 <div className="fixed inset-0 bg-black/20 backdrop-blur-sm flex items-center justify-center z-[150] p-4">
@@ -1948,7 +1972,6 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                               );
                               if (editingShiftTask !== "假") {
                                 setEditingShiftSubTask([]);
-                                setEditingShiftCustomTask("");
                                 setEditingShiftLocation("");
                               } else {
                                 setEditingLeaveType("");
@@ -1981,7 +2004,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                             )}
                           </label>
                           <div className="flex flex-wrap gap-1.5 p-1">
-                            {hmLeaveTypes.map((lt) => (
+                            {[...new Set([...hmLeaveTypes,"off"])].map((lt) => (
                               <button
                                 key={lt}
                                 onClick={() =>
@@ -2122,6 +2145,8 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                             />
                           </div>
 
+                        </>
+                      )}
                           <div className="space-y-1.5">
                             <label className="text-xs font-bold text-gray-500 uppercase">
                               自訂業務任務
@@ -2136,8 +2161,6 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                               className="w-full px-4 py-2 bg-slate-50 border border-gray-200 rounded-lg text-sm font-medium focus:ring-2 focus:ring-teal-500 outline-none transition-all"
                             />
                           </div>
-                        </>
-                      )}
 
                       <div className="pt-2">
                         <button
@@ -2980,12 +3003,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                               <span className="text-[10px] text-slate-400 font-normal whitespace-nowrap">
                                 (
                                 {
-                                  shifts.filter(
-                                    (s) =>
-                                      s.userId === staff.id &&
-                                      dateRange.includes(s.date) &&
-                                      (s.station || s.task),
-                                  ).length
+                                  countHMWorkingDays(shifts,staff,dateRange)
                                 }
                                 )
                               </span>
@@ -3047,6 +3065,9 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                             }
                           }
 
+                          const taskDisplay=hmTaskDisplay(displayTask);
+                          displayTask=taskDisplay.tasks;
+
                           // Determine cell style like PhysicianSchedulePage
                           let cellBg = isHoliday
                             ? "bg-rose-50/30 hover:bg-rose-50"
@@ -3076,7 +3097,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                               displayStation.includes("晚班")
                             )
                               cellBg = "bg-amber-50 hover:bg-amber-100";
-                            else if (displayStation === "假")
+                            else if (displayStation === "假" || displayStation === "off")
                               cellBg = "bg-rose-100 hover:bg-rose-200";
                             else if (
                               displayTask.includes("call") ||
@@ -3117,6 +3138,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                                     >
                                       {displayStation}
                                     </span>
+                                    {taskDisplay.numbers.length>0&&<span aria-label="自訂任務數字註記" className="rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-sm font-black tabular-nums text-blue-800">{taskDisplay.numbers.join('・')}</span>}
                                     {displayTask && (
                                       <span
                                         className={
@@ -3243,7 +3265,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
         ) : activeTab === "station" ? (
           /* Station View Tab */
           <div className="bg-white rounded-xl shadow-sm border border-slate-200 flex flex-col h-full overflow-hidden">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3"><div><h3 className="text-sm font-bold text-slate-800">{isDazhiStationOverview?"大直站點總覽":"健管崗位總覽"}</h3><p className="mt-1 text-xs text-slate-500">依站點查看每日安排・多任務分列呈現{!isHmReadOnly?"・點選姓名可編輯":""}</p></div><span className="text-[11px] text-slate-500">任務分色・緊湊月曆</span></div>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3"><div><h3 className="text-sm font-bold text-slate-800">{isDazhiStationOverview?"大直站點總覽":"健管崗位總覽"}</h3><p className="mt-1 text-xs text-slate-500">依站點查看每日安排・多任務分列呈現{canEditStation?"・點選姓名可編輯":""}</p></div><div className="flex items-center gap-3"><span className="text-[11px] text-slate-500">{canEditStation?'編輯中・點選姓名或＋調整':'檢視模式'}</span>{!isHmReadOnly&&<button type="button" aria-pressed={canEditStation} onClick={()=>{setStationEditMode(previous=>!previous);setSitePicker(null);setSelectedCell(null);}} className={`rounded-lg border px-4 py-2 text-sm font-bold ${canEditStation?'border-teal-700 bg-teal-700 text-white':'border-slate-200 bg-white text-slate-700 hover:bg-teal-50'}`}>{canEditStation?'完成編輯':'編輯'}</button>}</div></div>
             <div className="flex-1 overflow-auto bg-slate-50 relative pb-20">
               <table className="w-full min-w-[720px] table-fixed border-collapse relative">
                 <colgroup><col style={{width:96}}/>{dateRange.map(date=><col key={date}/>)}</colgroup>
@@ -3344,7 +3366,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                                 className="hover:bg-slate-50 transition-colors group"
                               >
                                 <td className={`sticky left-0 z-10 w-[96px] px-2 py-2 text-left text-xs font-bold border-b border-r shadow-[2px_0_5px_rgba(15,23,42,0.04)] whitespace-nowrap ${hmTaskStyle(station,groupId)}`}>
-                                  <button type="button" disabled={isHmReadOnly} onClick={()=>setSitePicker({group:groupId,row:station,date:dateRange.includes(statsViewDate)?statsViewDate:dateRange[0]})} className="w-full text-left disabled:cursor-default" title={isHmReadOnly?station:'選擇日期與人員'}>{station}{!isHmReadOnly&&<span className="ml-1 text-[10px] opacity-60">＋</span>}</button>
+                                  <button type="button" disabled={!canEditStation} onClick={()=>setSitePicker({group:groupId,row:station,date:dateRange.includes(statsViewDate)?statsViewDate:dateRange[0]})} className="w-full text-left disabled:cursor-default" title={!canEditStation?station:'選擇日期與人員'}>{station}{canEditStation&&<span className="ml-1 text-[10px] opacity-60">＋</span>}</button>
                                 </td>
                                 {dateRange.map((dStr, idx) => {
                                   const cellData =
@@ -3370,7 +3392,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                                           : "bg-white"
                                       }`}
                                     >
-                                      <div className="flex min-h-[28px] flex-col gap-1 items-stretch">{sortedCellData.length===0&&isHmReadOnly&&<span className="py-2 text-xs text-slate-300" aria-label="尚無安排">—</span>}
+                                      <div className="flex min-h-[28px] flex-col gap-1 items-stretch">{sortedCellData.length===0&&!canEditStation&&<span className="py-2 text-xs text-slate-300" aria-label="尚無安排">—</span>}
                                         {sortedCellData.map((item, i) => {
                                           const isOff = groupId === "OFF";
                                           const specialTaskLabel = hmSpecialTaskLabel(item.task).split("／").filter(label=>label!=="專").join("／");
@@ -3378,11 +3400,11 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                                           return (
                                             <button
                                               type="button"
-                                              disabled={isHmReadOnly}
+                                              disabled={!canEditStation}
                                               onClick={()=>void handleCellClick(item.user.id,dStr,true)}
-                                              aria-label={`${item.user.name} ${dStr} ${isHmReadOnly ? "排班" : "編輯排班"}`}
+                                              aria-label={`${item.user.name} ${dStr} ${!canEditStation ? "排班" : "編輯排班"}`}
                                               key={`item-${i}`}
-                                              className={`flex w-full flex-col items-stretch gap-0 whitespace-nowrap rounded border px-0.5 py-1 text-xs xl:text-sm font-bold leading-tight shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 disabled:cursor-default ${isOff ? "border-slate-200 bg-slate-100 text-slate-500" : `${hmTaskStyle(station,groupId)} ${!isHmReadOnly?"hover:brightness-95 hover:shadow-md":""}`}`}
+                                              className={`flex w-full flex-col items-stretch gap-0 whitespace-nowrap rounded border px-0.5 py-1 text-xs xl:text-sm font-bold leading-tight shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 disabled:cursor-default ${isOff ? "border-slate-200 bg-slate-100 text-slate-500" : `${hmTaskStyle(station,groupId)} ${canEditStation?"hover:brightness-95 hover:shadow-md":""}`}`}
                                               title={`${item.user.name} (${item.task.join(", ")})${item.location?`・${item.location}`:""}`}
                                             >
                                               {station==='其它'&&<span className="whitespace-normal text-[9px] leading-tight">{hmOtherTasks(groupId,item.task).join('／')}</span>}
@@ -3394,7 +3416,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                                             </button>
                                           );
                                         })}
-                                        {!isHmReadOnly&&<button type="button" onClick={()=>setSitePicker({group:groupId,row:station,date:dStr})} aria-label={`${dStr} ${station} 選擇人員`} className="rounded py-0.5 text-[10px] text-slate-400 hover:bg-teal-50 hover:text-teal-700">＋</button>}
+                                        {canEditStation&&<button type="button" onClick={()=>setSitePicker({group:groupId,row:station,date:dStr})} aria-label={`${dStr} ${station} 選擇人員`} className="rounded py-0.5 text-[10px] text-slate-400 hover:bg-teal-50 hover:text-teal-700">＋</button>}
                                       </div>
                                     </td>
                                   );
@@ -3416,7 +3438,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
               </div>
               <div className="flex items-center gap-2">
                 <span className="w-3 h-3 bg-white border border-slate-200 rounded-sm"></span>{" "}
-                <span>{isHmReadOnly ? "已排班人員" : "點選人員可編輯當日排班；未排程僅表示尚未安排，不代表缺勤"}</span>
+                <span>{!canEditStation ? "已排班人員" : "點選人員可編輯當日排班；未排程僅表示尚未安排，不代表缺勤"}</span>
               </div>
             </div>
           </div>

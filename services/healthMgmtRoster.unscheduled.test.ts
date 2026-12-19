@@ -16,7 +16,7 @@ it('preserves cycle ordering and includes employment boundary dates',()=>{
 it('defaults Dazhi Sundays to off without storing rows, and preserves manual work',async()=>{
  const {effectiveHMDisplayShift}=await import('./healthMgmtRoster');
  const person=staff('a'); const sunday='2026-12-20'; const rows:HealthMgmtShift[]=[];
- expect(effectiveHMDisplayShift(person,sunday,rows)?.station).toBe('假');expect(rows).toEqual([]);
+ expect(effectiveHMDisplayShift(person,sunday,rows)).toMatchObject({station:'假',task:'off'});expect(rows).toEqual([]);
  expect(selectHMUnscheduledStaff([person],rows,'大直',sunday)).toEqual([]);
  const manual={id:'manual',userId:person.id,date:sunday,station:'H',location:'北投'} as HealthMgmtShift;
  expect(effectiveHMDisplayShift(person,sunday,[manual])).toBe(manual);
