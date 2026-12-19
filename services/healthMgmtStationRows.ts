@@ -19,7 +19,7 @@ export function hmTaskRows(group:string,tasks:string|string[]|undefined):string[
  const rows=HM_STATION_ROWS[group];if(!rows)return [];
  const names=hmTaskNames(tasks);
  const matching=rows.filter(row=>!['其它','未排班人員'].includes(row)&&(aliases[row]||[row]).some(name=>names.includes(name)));
- if(hmOtherTasks(group,tasks).length)matching.push('其它');
+ if(!matching.length&&hmOtherTasks(group,tasks).length)matching.push('其它');
  return matching.length?matching:['未排班人員'];
 }
 export function hmSiteAssignment(group:string,row:string,existingStation=''){
