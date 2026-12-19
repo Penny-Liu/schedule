@@ -573,9 +573,8 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
       } else {
         // Open Inline Popup
         setSelectedCell({ userId, date,reviewed:shifts.filter(s=>s.userId===userId&&s.date===date) });
-        const existing = shifts.find(
-          (s) => s.userId === userId && s.date === date,
-        );
+        const person=healthMgmtStaff.find(person=>person.id===userId);
+        const existing = person?effectiveHMDisplayShift(person,date,shifts):shifts.find(s=>s.userId===userId&&s.date===date);
         if (existing) {
           // Extract station and optional time
           if (existing.station) {
@@ -1876,7 +1875,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
         const shift=effectiveHMDisplayShift(person,date,shifts);
         if (!shift?.id.startsWith('default-sunday:')) continue;
         assignments.OFF ??= {}; assignments.OFF["假"] ??= {}; assignments.OFF["假"][date] ??= [];
-        assignments.OFF["假"][date].push({user:person,task:["off"]});
+        assignments.OFF["假"][date].push({user:person,task:shift.task?[shift.task]:["off"]});
       }
     }
     if(isDazhiStationOverview){

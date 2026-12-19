@@ -23,3 +23,17 @@ it('defaults Dazhi Sundays to off without storing rows, and preserves manual wor
  expect(effectiveHMDisplayShift({...person,location:'北投'},sunday,[]) ).toBeUndefined();
  expect(effectiveHMDisplayShift(person,'2026-12-19',[]) ).toBeUndefined();
 });
+
+it('retains old Sunday task-only annotations when applying the default off display',async()=>{
+ const {effectiveHMDisplayShift}=await import('./healthMgmtRoster');
+ const {hmTaskDisplay,hmLeaveTaskParts}=await import('./healthMgmtTaskDisplay');
+ const person=staff('a'),date='2026-12-20';
+ for(const station of ['', '未分配'])for(const number of ['0','1','12']){
+  const row={id:'existing',userId:person.id,date,station,task:number,location:'北投'} as HealthMgmtShift;
+  const shown=effectiveHMDisplayShift(person,date,[row])!;
+  expect(shown).toMatchObject({station:'假',task:`off,${number}`,location:'北投'});
+  expect(hmTaskDisplay(shown.task)).toEqual({numbers:[number],tasks:'off'});
+  expect(hmLeaveTaskParts(shown.task,[])).toEqual({leave:'off',custom:number});
+  expect(row).toMatchObject({id:'existing',station,task:number});
+ }
+});

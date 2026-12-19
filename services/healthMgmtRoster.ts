@@ -1,3 +1,4 @@
+import {hmLeaveTask} from './healthMgmtTaskDisplay';
 import type {HealthMgmtStaff,HealthMgmtShift,RosterCycle} from '../types';
 import {effectiveHMCycle,type HMPersonalCycle} from './healthMgmtPersonalCycles';
 export const HM_DESIGNATION_ORDER:Record<string,number>={健管師:1,行政人員:2,營養師:3,醫檢師:4,藥師:5,麻護:6,醫務助理:7};
@@ -40,7 +41,7 @@ export function hmSundayOff(person:HealthMgmtStaff,date:string){
 export function effectiveHMDisplayShift(person:HealthMgmtStaff,date:string,shifts:HealthMgmtShift[]):HealthMgmtShift|undefined {
  const existing=shifts.find(s=>s.userId===person.id&&s.date===date);
  if(existing?.station?.trim()&&existing.station.trim()!=='未分配')return existing;
- if(hmSundayOff(person,date))return {id:`default-sunday:${person.id}:${date}`,userId:person.id,date,station:'假',task:'off'};
+ if(hmSundayOff(person,date))return {...existing,id:`default-sunday:${person.id}:${date}`,userId:person.id,date,station:'假',task:hmLeaveTask('off',existing?.task||'')};
  return existing;
 }
 
