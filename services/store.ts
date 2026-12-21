@@ -2037,9 +2037,14 @@ class Store {
   async saveSettings() {
     // 1. Local update (already done by caller usually)
     // 2. Remote update
+    // This row is loaded at login. An upsert invokes BEFORE INSERT guards even
+    // on conflict and misclassifies unchanged foreign-campus cycles as new.
     const { error } = await supabase
       .from("settings")
-      .upsert({ id: this.settingsRowId, data: this.settings }); // Use captured ID
+      .update({ data: this.settings })
+      .eq("id", this.settingsRowId)
+      .select("id")
+      .single(); // Require a receipt: RLS may otherwise silently update zero rows.
 
     if (error) {
       console.error("Error saving settings:", error);
