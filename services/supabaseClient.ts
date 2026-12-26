@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 
-import { createDiagnosticFetch } from './readDiagnostics';
+import {createCoalescedReadFetch} from './coalescedReadFetch';
+import { createDiagnosticFetch,recordCoalescedRead } from './readDiagnostics';
 import { createClient } from '@supabase/supabase-js';
 import { configureDeveloperSandbox, sandboxFetch } from './developerSandbox';
 
@@ -32,5 +33,5 @@ if (
 
 configureDeveloperSandbox(supabaseUrl);
 export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
-  global: { fetch: createDiagnosticFetch(sandboxFetch) },
+  global: { fetch: createCoalescedReadFetch(createDiagnosticFetch(sandboxFetch),supabaseUrl,recordCoalescedRead) },
 });

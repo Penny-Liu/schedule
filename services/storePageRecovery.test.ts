@@ -8,6 +8,8 @@ const store=db as any;
 const original={user:store.currentUser,users:store.users,settings:store.settings,realtime:store.realtime};
 const user={id:'recover-test',name:'主管',role:UserRole.SYSTEM_ADMIN,permissions:[],isActive:true} as User;
 beforeEach(async()=>{
+ vi.spyOn(supabase,'rpc').mockResolvedValue({data:null,error:{code:'PGRST202'}} as any);
+ store.authMetadataBaseline=null;store.authMetadataVersionsUnavailable=false;store.authMetadataSnapshotComplete=false;
  vi.useFakeTimers();vi.setSystemTime(new Date('2026-12-10T04:00:00Z'));
  store.realtime={stop:vi.fn(async()=>{}),setScope:vi.fn(async()=>{}),isConnected:true};
  store.resetModuleData();store.moduleIdentity='';store.currentUser=user;store.users=[user];store.authLoadError=null;store.foreground=true;store.online=true;
@@ -117,4 +119,19 @@ it.each([401,403])('still blocks an invalid auth session (%s)',async status=>{
  vi.spyOn(supabase.auth,'getUser').mockResolvedValue({data:{user:null},error:{message:'invalid session',status}} as any);
  const pending=db.requestPageRecovery('manual');await settle();await pending;
  expect(store.needsReauthentication).toBe(true);expect(db.getPageRecoveryStatus().error).toContain('重新登入');
+});
+
+it('reuses unchanged verified auth metadata but still refreshes the visible roster',async()=>{
+ const actor={...user,authUserId:'stable-auth-test'};
+ const version={users:'a'.repeat(32),settings:'b'.repeat(32)};
+ store.currentUser=actor;store.users=[actor];store.isLoaded=true;store.authMetadataSnapshotComplete=true;
+ await db.initializeDataForUser(actor,false,'health_mgmt');vi.mocked(store.fetchPaginated).mockClear();
+ store.authMetadataBaseline={identity:`${actor.id}:${actor.authUserId}`,version};
+ vi.mocked(supabase.rpc).mockResolvedValue({data:version,error:null} as any);
+ vi.spyOn(supabase.auth,'getUser').mockResolvedValue({data:{user:{id:actor.authUserId}},error:null} as any);
+ const child=vi.fn(async()=>{});db.registerPageRefresher(child);
+ const pending=db.requestPageRecovery('focus');await settle();await pending;
+ expect(store.initializeAuthData).not.toHaveBeenCalled();expect(supabase.auth.getUser).toHaveBeenCalledOnce();
+ expect(child).toHaveBeenCalledOnce();expect(store.fetchPaginated.mock.calls.some((call:any[])=>call[0]==='health_mgmt_shifts')).toBe(true);
+ expect(db.getPageRecoveryStatus().error).toBe('');
 });
