@@ -1,10 +1,17 @@
 // Local, opt-in diagnostics. Never retain URLs, query values, headers or response bodies.
-export interface ReadMetric {table:string;requests:number;rows:number;bytes:number;failures:number;}
-let enabled=false,generation=0;
+export interface ReadMetric {table:string;requests:number;rows:number;bytes:number;failures:number;coalesced?:number;}
+let enabled=false,generation=0,authVersionChecks=0,authMetadataReuses=0;
 const metrics=new Map<string,ReadMetric>();
-export const readDiagnostics=()=>({enabled,metrics:[...metrics.values()].map(row=>({...row}))});
+export const readDiagnostics=()=>({enabled,authVersionChecks,authMetadataReuses,metrics:[...metrics.values()].map(row=>({...row}))});
 export function setReadDiagnostics(value:boolean){enabled=value;generation++;}
-export function clearReadDiagnostics(){metrics.clear();generation++;}
+export function clearReadDiagnostics(){metrics.clear();authVersionChecks=0;authMetadataReuses=0;generation++;}
+export function recordAuthVersionCheck(){if(enabled)authVersionChecks++;}
+export function recordAuthMetadataReuse(){if(enabled)authMetadataReuses++;}
+export function recordCoalescedRead(table:string){
+ if(!enabled||!/^[a-zA-Z0-9_]+$/.test(table))return;
+ const row=metrics.get(table)||{table,requests:0,rows:0,bytes:0,failures:0};
+ row.coalesced=(row.coalesced||0)+1;metrics.set(table,row);
+}
 export function createDiagnosticFetch(base:typeof fetch):typeof fetch {
  return async(input,init)=>{
   const url=new URL(typeof input==='string'?input:input instanceof URL?input.href:input.url);

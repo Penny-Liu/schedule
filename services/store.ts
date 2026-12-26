@@ -1,3 +1,5 @@
+import {recordAuthVersionCheck,recordAuthMetadataReuse} from './readDiagnostics';
+import {readAuthMetadataVersions,refreshVersionedAuthMetadata,type AuthMetadataBaseline} from './authMetadataVersions';
 import {inheritHMCycleOrder,orderHMStations} from './healthMgmtRoster';
 import {normalizeLeaveRejectionReason} from './leaveRejection';
 import {departmentGroup,departmentPerson,departmentKey,hmShiftPatch,doctorShiftPatch,departmentWriteError,validateDepartmentReceipt,mergeDepartmentReceipt,type DepartmentGroup,type DepartmentModule,type DepartmentRow} from "./departmentShiftWrites";
@@ -714,9 +716,30 @@ class Store {
 
   // New method to fetch all data from Supabase
   
+  private authMetadataSnapshotComplete=false;
+  private authMetadataBaseline:AuthMetadataBaseline|null=null;
+  private authMetadataVersionsUnavailable=false;
+  private async refreshAuthForRecovery(user:User,isCurrent:()=>boolean,force=false){
+    if(force){await this.initializeAuthData(true);return;}
+    const identity=user.authUserId?`${user.id}:${user.authUserId}`:null;
+    const baseline=await refreshVersionedAuthMetadata({
+      identity,baseline:this.authMetadataBaseline,isCurrent,onReuse:recordAuthMetadataReuse,
+      cacheUsable:()=>this.isLoaded&&!this.authLoadError&&this.authMetadataSnapshotComplete,
+      readVersion:async()=>{
+        if(this.authMetadataVersionsUnavailable)return null;
+        recordAuthVersionCheck();
+        const result=await readAuthMetadataVersions(supabase);
+        if(result.unavailable)this.authMetadataVersionsUnavailable=true;
+        return result.version;
+      },
+      reload:()=>this.initializeAuthData(true),
+    });
+    if(isCurrent())this.authMetadataBaseline=baseline;
+  }
   private authLoadInFlight: Promise<void> | null = null;
 
   async initializeAuthData(force: boolean = false) {
+    if(force)this.authMetadataBaseline=null;
     // Share only the ongoing request; forced login refreshes still run after it settles.
     if (this.authLoadInFlight) return this.authLoadInFlight;
     if (this.isLoaded && !force) return;
@@ -730,6 +753,7 @@ class Store {
   }
 
   private async loadAuthData() {
+    this.authMetadataSnapshotComplete=false;
     this.authLoadError = null;
 
     try {
@@ -809,7 +833,10 @@ class Store {
       }
       if (finalSettingsData) {
         this.settings = { ...this.settings, ...finalSettingsData };
+      } else {
+        this.authLoadError ||= settingsRes.error?.message || '系統設定未完整讀取，請重新核對';
       }
+      this.authMetadataSnapshotComplete=!usersRes.error&&!!finalSettingsData&&!this.authLoadError;
       this.ensureSettingsIntegrity();
 
       // Mark as loaded so App can proceed to Login Screen
@@ -1289,7 +1316,7 @@ class Store {
       this.recoveryResolve=resolve;
       this.recoveryTimer=setTimeout(()=>{
         this.recoveryTimer=undefined;
-        void this.recoverPage(user,page,identity,epoch).catch(error=>{
+        void this.recoverPage(user,page,identity,epoch,reason).catch(error=>{
           if(this.recoveryPromise===pending&&dataUserKey(this.currentUser)===identity&&this.activeDataPage===page){this.recoveryStatus={...this.recoveryStatus,error:error.message||'資料核對失敗，請重試',blocked:false};}
         }).finally(()=>{
           if(this.recoveryPromise===pending){this.recoveryPromise=null;this.recoveryResolve=undefined;this.recoveryStatus={...this.recoveryStatus,refreshing:false};this.flushPageChanges();this.notifyListeners();}
@@ -1299,7 +1326,7 @@ class Store {
     });
     this.recoveryPromise=pending;return pending;
   }
-  private async recoverPage(user:User,page:string,identity:string,epoch:number){
+  private async recoverPage(user:User,page:string,identity:string,epoch:number,reason:string){
     const sourceRevision=this.statisticsSourceRevision;
     const current=()=>epoch===this.pageReadEpoch&&dataUserKey(this.currentUser)===identity&&this.activeDataPage===page&&this.isPageActive();
     if(!current())return;
@@ -1313,7 +1340,7 @@ class Store {
       }
       if(result.data.user?.id!==user.authUserId){this.needsReauthentication=true;throw new Error('安全登入已變更，請重新登入後繼續');}
     }
-    await this.initializeAuthData(true);if(!current())return;
+    await this.refreshAuthForRecovery(user,current,reason==='manual');if(!current())return;
     if(this.authLoadError)throw new Error(this.authLoadError);
     const latest=this.users.find(person=>person.id===user.id);
     if(this.applyAccessRefresh(latest)==='reauthenticate')throw new Error('安全登入已變更，請重新登入後繼續');
@@ -2035,6 +2062,7 @@ class Store {
 
   // Settings
   async saveSettings() {
+    this.authMetadataBaseline=null;
     // 1. Local update (already done by caller usually)
     // 2. Remote update
     // This row is loaded at login. An upsert invokes BEFORE INSERT guards even
@@ -2058,6 +2086,7 @@ class Store {
   }
 
   async refreshSettings() {
+    this.authMetadataBaseline=null;
     const { data, error } = await supabase
       .from("settings")
       .select("id, data")
@@ -2090,6 +2119,7 @@ class Store {
   }
 
   logout() {
+    this.authMetadataBaseline=null;this.authMetadataVersionsUnavailable=false;
     this.statisticsSession++;
     this.statisticsCoverage.clear();
     this.loadedMonths.clear();
