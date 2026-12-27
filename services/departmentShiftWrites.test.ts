@@ -19,7 +19,7 @@ it('publishes only confirmed HM rows with packed worksite and preserved time',as
  expect(hmShiftPatch({...hm,time:undefined})).not.toHaveProperty('time');
 });
 it('keeps draft versions and unchanged local state on a conflict',async()=>{
- store.doctorShifts=[{...doc,revision:'v3'}];const rpc=vi.spyOn(supabase,'rpc').mockResolvedValue({data:null,error:{code:'40001',message:'班表已更新'}} as any);
+ store.doctorShifts=[{...doc,revision:'v3'}];const rpc=vi.spyOn(supabase,'rpc').mockResolvedValue({data:null,error:{code:'PT409',message:'班表已更新'}} as any);
  await expect(db.assignDoctorSchedule('a',hm.date,'MR',undefined,undefined,undefined,undefined,[doc])).rejects.toThrow('未覆寫');
  expect((rpc.mock.calls[0][1] as any).p_groups[0].expected_rows[0].revision).toBe('v1');expect(store.doctorShifts[0].revision).toBe('v3');expect(db.logOperation).not.toHaveBeenCalled();
 });
