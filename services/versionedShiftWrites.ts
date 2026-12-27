@@ -41,7 +41,7 @@ export class ShiftWriteConflictError extends Error{
 }
 export function shiftWriteError(error:any,attempts:Shift[]=[]):Error{
  if(error?.code==='PGRST202'||error?.code==='42883')return new Error('安全儲存 SQL 尚未更新，請聯絡系統管理員。');
- if(error?.code==='40001'||error?.code==='23505'){
+ if(error?.code==='PT409'||error?.code==='40001'||error?.code==='23505'){
   try{const detail=JSON.parse(error.details||'{}');if(detail.date&&detail.userId)return new ShiftWriteConflictError(detail.current?decodeShift(detail.current):null,attempts.find(s=>s.date===detail.date&&s.userId===detail.userId),detail.date,detail.userId);}catch{}
   return new Error(error.code==='23505'?'班表已被其他人新增或變更，未覆寫，請重新讀取後確認。':error.message||'資料已變更，未覆寫，請重新讀取後確認。');
  }

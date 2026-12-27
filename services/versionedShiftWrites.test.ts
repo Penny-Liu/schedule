@@ -13,7 +13,7 @@ it('keeps the original visible until the database confirms the write, then uses 
  finish({data:{rows:[{...a,station:'MG',revision:'v2'}],deleted:[]},error:null});expect((await pending).error).toBeNull();expect(store.shifts[0].revision).toBe('v2');
 });
 it('does not change local data or emit successful logs after conflict',async()=>{
- vi.spyOn(supabase,'rpc').mockResolvedValue({data:null,error:{code:'40001',message:'conflict',details:JSON.stringify({userId:'a',date:a.date,current:{...a,station:'US1',revision:'v2'}})}} as any);
+ vi.spyOn(supabase,'rpc').mockResolvedValue({data:null,error:{code:'PT409',message:'conflict',details:JSON.stringify({userId:'a',date:a.date,current:{...a,station:'US1',revision:'v2'}})}} as any);
  const result=await db.upsertShift({...a,station:'MG'});expect(result.error?.message).toContain('目前：US1');expect(result.error?.message).toContain('本次：MG');expect(store.shifts[0]).toEqual(a);expect(db.logOperation).not.toHaveBeenCalled();
 });
 it('preserves a newer realtime update even when an older successful response arrives later',async()=>{
