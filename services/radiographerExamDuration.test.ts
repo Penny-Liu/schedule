@@ -64,3 +64,23 @@ it('does not report mixed snapshot versions as complete',async()=>{
  });
  await expect(fetchExamDuration('2026-11-30','2026-11-30',undefined,'expected')).rejects.toThrow('暫停顯示');
 });
+it('reads compact summary pages without changing snapshot row-count verification',async()=>{
+ const {supabase}=await import('./supabaseClient');const {durationCompactSummary}=await import('./compactExamDuration');
+ mocks.getUser.mockResolvedValue({data:{user:{id:'expected'}},error:null});
+ const row:any={metric_scope:'flow',exam_date:'2026-11-30',radiographer_id:'a',radiographer_name:'甲',category:'MR',exam_name:'MR大男',location:'北投',resource_name:'MR',total_count:3,valid_count:3,claustrophobia_count:0,duration_histogram:{'600':1,'1800':2},synced_at:'v1',algorithm:'actual-flow-v4'};
+ const rpc=vi.fn(async()=>({data:{version:1,columns:durationCompactSummary,rows:[durationCompactSummary.map(column=>row[column])]},error:null}));
+ (supabase as any).rpc=rpc;
+ mocks.from.mockImplementation((table:string)=>{
+  expect(table).toBe('radiographer_exam_duration_sync_days');
+  const q:any={select:()=>q,gte:()=>q,lte:()=>q,order:()=>q,then:(resolve:any)=>Promise.resolve({data:[{exam_date:'2026-11-30',synced_at:'v1',algorithm:'actual-flow-v4',summary_count:1}],error:null}).then(resolve)};return q;
+ });
+ try{const result=await fetchExamDuration('2026-11-30','2026-11-30',undefined,'expected',{summaryOnly:true});expect(result.rows).toEqual([row]);expect(rpc).toHaveBeenCalledOnce();}finally{delete (supabase as any).rpc;}
+});
+it('paginates compact wire rows across months and still verifies all expected rows',async()=>{
+ const {supabase}=await import('./supabaseClient');const {durationCompactSummary}=await import('./compactExamDuration');
+ mocks.getUser.mockResolvedValue({data:{user:{id:'expected'}},error:null});
+ const sample:any={metric_scope:'flow',exam_date:'2026-11-30',radiographer_name:'甲',category:'MR',exam_name:'MR大男',location:'北投',resource_name:'MR',total_count:3,valid_count:3,claustrophobia_count:0,duration_histogram:{'600':1,'1800':2},synced_at:'v1',algorithm:'actual-flow-v4'};
+ const rpc=vi.fn(async(_name:string,args:any)=>({data:{version:1,columns:durationCompactSummary,rows:Array.from({length:args.p_offset===0?1000:1},(_,index)=>durationCompactSummary.map(column=>({...sample,radiographer_id:String(args.p_offset+index)})[column]))},error:null}));(supabase as any).rpc=rpc;
+ mocks.from.mockImplementation((table:string)=>{expect(table).toBe('radiographer_exam_duration_sync_days');const q:any={select:()=>q,gte:()=>q,lte:()=>q,order:()=>q,then:(resolve:any)=>Promise.resolve({data:[{exam_date:'2026-11-30',synced_at:'v1',algorithm:'actual-flow-v4',summary_count:1001}],error:null}).then(resolve)};return q;});
+ try{const result=await fetchExamDuration('2026-11-03','2026-12-02',undefined,'expected',{summaryOnly:true});expect(result.rows).toHaveLength(1001);expect(rpc.mock.calls.map(call=>call[1].p_offset)).toEqual([0,1000]);expect(rpc.mock.calls[0][1]).toMatchObject({p_from:'2026-11-03',p_to:'2026-12-02'});}finally{delete (supabase as any).rpc;}
+});
