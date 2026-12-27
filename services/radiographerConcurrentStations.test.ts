@@ -26,3 +26,26 @@ describe('radiographer concurrent stations', () => {
     expect(calculateDailyLoadRate(shift.date,'beitou',[concurrent,{...concurrent,id:'dup'}],[user],{})).toEqual(base);
   });
 });
+
+it('covers assistant work while retaining the main station, hours and single-person supply',async()=>{
+ const {canCoverAssistant,isExamStation}=await import('./radiographerConcurrentStations');
+ const shift={...makeShift('CT',[]),workTime:'08:00-16:00'};
+ const user={id:'u1',name:'甲',role:'RADIOGRAPHER_STAFF',isActive:true,capabilities:['CT']} as any;
+ expect(canCoverAssistant(shift,user,shift.date)).toBe(true);
+ const covered={...shift,specialRoles:['兼助理']};
+ expect(coversStation(covered,'助理')).toBe(true);expect(isExamStation('助理')).toBe(false);
+ expect(covered.station).toBe('CT');expect(covered.workTime).toBe(shift.workTime);
+ expect(calculateDailyLoadRate(shift.date,'beitou',[covered],[user],{})).toEqual(calculateDailyLoadRate(shift.date,'beitou',[shift],[user],{}));
+ expect(normalizeConcurrentRoles('休假',['兼助理'])).toEqual([]);
+ expect(normalizeConcurrentRoles('行政',['兼助理','兼CT'])).toEqual(['兼助理']);
+ expect(coversStation({...covered,specialRoles:[]},'助理')).toBe(false);
+});
+it('does not offer assistant cover for leave, unassigned, other departments or inactive dates',async()=>{
+ const {canCoverAssistant}=await import('./radiographerConcurrentStations');
+ const user={id:'u1',role:'RADIOGRAPHER_STAFF',isActive:true} as any;
+ for(const station of ['休假','OFF','未分配',''])expect(canCoverAssistant(makeShift(station,[]),user,'2026-11-14')).toBe(false);
+ const shift=makeShift('MR3T',[]);
+ for(const change of [{isActive:false},{hireDate:'2026-12-01'},{resignationDate:'2026-11-14'},{role:'HM_STAFF',isRadiographer:false},{isRadiographer:false}])expect(canCoverAssistant(shift,{...user,...change},shift.date)).toBe(false);
+ expect(canCoverAssistant(shift,user,'2026-11-15')).toBe(false);
+ expect(canCoverAssistant(undefined,user,shift.date)).toBe(false);
+});
