@@ -186,6 +186,7 @@ export function resolveLoadedUserPermissions(user:Pick<User,'role'|'permissions'
 }
 
 import { fetchAssistantData, AssistantData } from "./assistantService";
+import {visibleAssistantNames,saveAssistantCancellation,type AssistantCancellation} from "./assistantCancellations";
 import { DEVELOPER_SANDBOX, isDeveloperSandboxActive, syncSandboxPersonalPassword } from './developerSandbox';
 
 const isUserCertifiedOnDate = (user: User | undefined | null, cap: string, date: string): boolean => {
@@ -205,6 +206,41 @@ class Store {
   anesthesiaShifts: AnesthesiaShift[] = [];
   leaves: LeaveRequest[] = [];
   assistantShifts: AssistantData = {};
+  assistantCancellations: AssistantCancellation[] = [];
+  assistantSync = { pending: false, updatedAt: '', error: '' };
+  private assistantReadVersion = 0;
+  getAssistantNames(date: string) { return visibleAssistantNames(this.assistantShifts[date] || [], date, this.assistantCancellations); }
+  async refreshAssistantData(start: string, end: string) {
+    const version = ++this.assistantReadVersion, identity = dataUserKey(this.currentUser);
+    this.assistantSync = {...this.assistantSync, pending: true, error: ''}; this.notifyListeners();
+    try {
+      const [names, cancellations] = await Promise.all([
+        fetchAssistantData(),
+        this.fetchPaginated('assistant_cancellations', q => q.gte('date', start).lte('date', end).order('date').order('source_name')),
+      ]);
+      if (cancellations.error) throw new Error(cancellations.error.code === '42P01' || cancellations.error.code === 'PGRST205' ? '助理取消功能的資料庫更新尚未套用' : cancellations.error.message);
+      if (version !== this.assistantReadVersion || identity !== dataUserKey(this.currentUser)) return false;
+      // The sheet is a complete snapshot, including successful empty results.
+      this.assistantShifts = names;
+      this.assistantCancellations = [...this.assistantCancellations.filter(row => row.date < start || row.date > end), ...(cancellations.data || [])];
+      this.assistantSync = {pending: false, updatedAt: new Date().toISOString(), error: ''}; this.notifyListeners(); return true;
+    } catch (error) {
+      if (version === this.assistantReadVersion && identity === dataUserKey(this.currentUser)) {
+        this.assistantSync = {...this.assistantSync, pending: false, error: error instanceof Error ? error.message : '工讀班表讀取失敗'};this.notifyListeners();
+      }
+      return false;
+    }
+  }
+  async setAssistantCancelled(date: string, name: string, cancelled: boolean) {
+    const identity = dataUserKey(this.currentUser);
+    if (!this.currentUser || ![UserRole.SYSTEM_ADMIN, UserRole.SUPERVISOR].includes(this.currentUser.role)) throw new Error('沒有助理取消權限');
+    const previous = this.assistantCancellations.find(row => row.date === date && row.source_name === name);
+    const saved = await saveAssistantCancellation(date, name, cancelled, previous);
+    if (identity !== dataUserKey(this.currentUser)) return;
+    // Invalidate any older sheet request that started before this confirmed change.
+    ++this.assistantReadVersion; this.assistantSync = {...this.assistantSync, pending: false};
+    this.assistantCancellations = [...this.assistantCancellations.filter(row => row.date !== date || row.source_name !== name), saved];this.notifyListeners();
+  }
   settings: SystemSettings = {
     stations: Object.values(StationDefault),
     cycles: [],
@@ -601,7 +637,7 @@ class Store {
     const leavesReq=plan.leaves?this.fetchLeavesByRange(startDate,endDate):empty();
     const meetingRoomsReq=plan.meeting?this.fetchMeetingRoomsByRange(startDate,endDate):empty();
     const geneReq=plan.gene?this.fetchPaginated('gene_appointments',q=>q.gte('date',startDate).lte('date',endDate).order('id')):empty();
-    const assistantReq=plan.assistants?fetchAssistantData():Promise.resolve({});
+    const assistantReq=plan.assistants?this.refreshAssistantData(startDate,endDate):Promise.resolve(false);
     const [shiftsRes,hmShiftsRes,dShiftsRes,aneShiftsRes,workloadsRes,leavesRes,meetingRoomsRes,assistantRes,geneRes]=await Promise.all([shiftsReq,hmShiftsReq,dShiftsReq,aneShiftsReq,workloadsReq,leavesReq,meetingRoomsReq,assistantReq,geneReq]);
     assertActor();
     const failed=[shiftsRes,hmShiftsRes,dShiftsRes,aneShiftsRes,workloadsRes,leavesRes,meetingRoomsRes,geneRes].find(result=>result.error);
@@ -612,9 +648,6 @@ class Store {
       return [...existing.filter(e => !incomingIds.has(e.id)), ...incoming];
     };
     
-    if (Object.keys(assistantRes).length > 0) {
-      this.assistantShifts = { ...this.assistantShifts, ...assistantRes };
-    }
 
     if (shiftsRes.data) {
       const parsed = shiftsRes.data.map((s: any) => { const m = {...s}; this.mapFromDbFields(m); return m; });
@@ -869,7 +902,7 @@ class Store {
     this.initializedPages.clear();this.moduleMonths.clear();this.moduleMetadata.clear();this.moduleRequests.clear();this.pageLoads.clear();
     this.shifts=[];this.leaves=[];this.workloads=[];this.doctors=[];this.doctorShifts=[];
     this.healthMgmtStaff=[];this.healthMgmtShifts=[];this.anesthesiaStaff=[];this.anesthesiaShifts=[];
-    this.meetingRoomBookings=[];this.geneAppointments=[];this.cloudScheduleEntries=[];this.reportAssistants=[];this.assistantShifts={};this.operationLogs=[];
+    this.meetingRoomBookings=[];this.geneAppointments=[];this.cloudScheduleEntries=[];this.reportAssistants=[];this.assistantShifts={};this.assistantCancellations=[];this.assistantSync={pending:false,updatedAt:'',error:''};++this.assistantReadVersion;this.operationLogs=[];
   }
 
   async initializeDataForUser(user:User,force=false,page?:string,refreshOptions?:{visibleOnly?:boolean}){
@@ -1380,6 +1413,14 @@ class Store {
   private applyPageChange(table:string,payload:any){
     if(table==='statistics_source_notifications'){this.receiveStatisticsSourceNotice(payload);return;}
     if(table==='users'){if((payload.new?.id||payload.old?.id)===this.currentUser?.id)void this.requestPageRecovery('manual');return;}
+    if(table==='assistant_cancellations'){
+      const row=payload.new;
+      if(row?.date && row?.source_name){
+        ++this.assistantReadVersion;this.assistantSync={...this.assistantSync,pending:false};
+        this.assistantCancellations=[...this.assistantCancellations.filter(item=>item.date!==row.date||item.source_name!==row.source_name),row];this.notifyListeners();
+      }
+      return;
+    }
     const handlers:Record<string,(value:any)=>void>={shifts:value=>this.handleRealtimeShiftUpdate(value),health_mgmt_shifts:value=>this.handleRealtimeHMShiftUpdate(value),health_mgmt_staff:value=>this.handleRealtimeHMStaffUpdate(value),doctors:value=>this.handleRealtimeDoctorUpdate(value),doctor_shifts:value=>this.handleRealtimeDoctorShiftUpdate(value),leaves:value=>this.handleRealtimeLeaveUpdate(value),settings:value=>this.handleRealtimeSettingsUpdate(value),anesthesia_staff:value=>this.handleRealtimeAnesStaffUpdate(value),anesthesia_shifts:value=>this.handleRealtimeAnesShiftUpdate(value),meeting_room_bookings:value=>this.handleRealtimeMeetingRoomUpdate(value),gene_appointments:value=>this.handleRealtimeGeneAppointmentUpdate(value)};
     if(table==='cloud_schedule_entries'){
       const row=payload.new||{},old=payload.old||{};this.cloudScheduleEntries=this.cloudScheduleEntries.filter(entry=>entry.id!==(row.id||old.id));

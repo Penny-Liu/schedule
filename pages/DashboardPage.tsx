@@ -6,7 +6,8 @@ import ShiftChangeReview from "../components/dashboard/ShiftChangeReview";
 import {reviewRadiographerShift} from "../services/shiftChangeReview";
 import { canViewUltrasoundOrders } from "../services/ultrasoundOrderVisibility";
 import DailyBackendSync from "../components/dashboard/DailyBackendSync";
-import { CONCURRENT_STATIONS, concurrentRole, isConcurrentRole, isExamStation, coversStation, normalizeConcurrentRoles, uniqueDailyShifts } from "../services/radiographerConcurrentStations";
+import {AssistantSheetStatus,AssistantCancelledNames,AssistantCancellationDialog,type AssistantAction} from "../components/dashboard/AssistantSheetControls";
+import { CONCURRENT_ASSIGNMENTS,canCoverAssistant, concurrentRole, isConcurrentRole, isExamStation, coversStation, normalizeConcurrentRoles, uniqueDailyShifts } from "../services/radiographerConcurrentStations";
 import { MrUtilizationChart } from "../components/dashboard/MrUtilizationChart";
 import { copyTextToClipboard } from "../services/clipboard";
 import { getFloorControlRoleDecision } from "../services/floorControlSchedulerOverride";
@@ -277,6 +278,8 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
     date: string;
     content: string;
   } | null>(null);
+
+  const [assistantAction,setAssistantAction]=useState<AssistantAction|null>(null);
 
   // Station Note Modal State (for temp students)
   const [stationNoteModal, setStationNoteModal] = useState<{
@@ -2483,7 +2486,9 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
       const target = role.slice(1);
       const user = users.find((u) => u.id === userId);
       const assigned = shifts.find((s) => s.userId === userId && s.date === dateStr);
-      if (!isExamStation(currentStation) || assigned?.learningStation || currentStation === target || !user ||
+      if (target===StationDefault.ASSISTANT) {
+        if(!canCoverAssistant(assigned,user,dateStr)){showToast("兼助理須選擇當天已有出勤崗位的放射師", "error");return;}
+      } else if (!isExamStation(currentStation) || assigned?.learningStation || currentStation === target || !user ||
           !isUserCertifiedOnDate(user, target, dateStr)) {
         showToast("兼任須有主檢查崗位，且具備該兼任崗位的獨立資格", "error");
         return;
@@ -2741,6 +2746,12 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
 
   const getAssignableCandidates = (station: string, dateStr: string) => {
     return users.filter((user) => {
+      if(station===StationDefault.ASSISTANT){
+        if(user.isActive===false||(user.hireDate&&user.hireDate>dateStr)||(user.resignationDate&&dateStr>=user.resignationDate))return false;
+        const assigned=shifts.find(shift=>shift.userId===user.id&&shift.date===dateStr);
+        if(assigned&&coversStation(assigned,station))return false;
+        if(canCoverAssistant(assigned,user,dateStr))return true;
+      }
       if (station === SYSTEM_OFF && user.isPartTime) return false;
 
       const isCertified = isUserCertifiedOnDate(user, station, dateStr);
@@ -2817,6 +2828,10 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
     );
     let roles = existingShift ? [...existingShift.specialRoles] : [];
 
+    if(station===StationDefault.ASSISTANT&&existingShift&&existingShift.station!==station&&users.find(user=>user.id===userId)?.role!==UserRole.RADIOGRAPHER_ASSISTANT){
+      if(!canCoverAssistant(existingShift,users.find(user=>user.id===userId),dateStr)){showToast("兼助理須選擇當天已有出勤崗位的放射師", "error");return;}
+      handleUpdateShift(userId,dateStr,existingShift.station,[...new Set([...roles,concurrentRole(station)])]);return;
+    }
     if (existingShift && isExamStation(existingShift.station) &&
         isExamStation(station) && existingShift.station !== station) {
       const user = users.find((u) => u.id === userId);
@@ -2981,7 +2996,7 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
     SPECIAL_ROLES.SCHEDULER,
     SPECIAL_ROLES.DAZHI_SUPPORT,
     SPECIAL_ROLES.DUAL_BMD,
-    ...CONCURRENT_STATIONS.filter((s) => s !== StationDefault.BMD_DX).map(concurrentRole),
+    ...CONCURRENT_ASSIGNMENTS.filter((s) => s !== StationDefault.BMD_DX).map(concurrentRole),
     "配合銷假",
   ];
 
@@ -3133,7 +3148,7 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
 
             // Inject Google Sheets assistant data for 助理 station
             if (item === StationDefault.ASSISTANT) {
-              const googleNames = db.assistantShifts[date] || [];
+              const googleNames = db.getAssistantNames(date);
               const googleStaff = googleNames.map((name) => ({
                 user: {
                   name,
@@ -3164,7 +3179,7 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
         };
       }
     });
-  }, [displayOrder, shifts, db.assistantShifts]);
+  }, [displayOrder, shifts, db.assistantShifts, db.assistantCancellations]);
 
   // Optimize role updates as well
   const handleAddUserToRole = (
@@ -5830,6 +5845,7 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
                                   </div>
                                 )}
                               </div>
+                              {row.label===StationDefault.ASSISTANT&&<AssistantSheetStatus start={dateRange[0]} end={dateRange[dateRange.length-1]}/>}
                             </td>
                             {dateRange.map((date) => {
                               const staff = row.getData(date);
@@ -6262,10 +6278,15 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
                                                 </div>
                                               )}
 
-                                            {isEditMode && (
+                                            {isEditMode && (!item.user?.id.startsWith("google-")||isSupervisorOrHigher) && (
                                               <button
+                                                title={item.user?.id.startsWith("google-")?"取消當日工讀安排":"移除安排"}
                                                 onClick={(e) => {
                                                   e.stopPropagation();
+                                                  if(item.user?.id.startsWith("google-")) {
+                                                    if(isSupervisorOrHigher)setAssistantAction({date,name:item.user.name,cancelled:true});
+                                                    return;
+                                                  }
                                                   if (row.type === "STATION")
                                                     handleRemoveUserFromStation(
                                                       item.user!.id,
@@ -6331,7 +6352,7 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
                                                     {u.alias || u.name[0]})
                                                     {(() => {
                                                       const assigned = shifts.find((s) => s.userId === u.id && s.date === date);
-                                                      return assigned && isExamStation(assigned.station) && assigned.station !== row.label ? "（兼）" : "";
+                                                      return assigned && assigned.station !== row.label && (isExamStation(assigned.station)||row.label===StationDefault.ASSISTANT) ? "（兼）" : "";
                                                     })()}
                                                   </option>
                                                 ))
@@ -6352,6 +6373,7 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
                                       </div>
                                     )}
 
+                                    {row.label===StationDefault.ASSISTANT&&<AssistantCancelledNames date={date} editable={isEditMode&&isSupervisorOrHigher} onAction={setAssistantAction}/>}
                                     {/* Station Notes (e.g., Temp Student) */}
                                     {row.label === StationDefault.ASSISTANT && (
                                       <div
@@ -6749,6 +6771,7 @@ const DashboardPage: React.FC<DashboardPageProps> = ({ currentUser }) => {
         )}
       </div>
       {/* Station Note Modal */}
+      {assistantAction&&<AssistantCancellationDialog key={`${assistantAction.date}-${assistantAction.name}-${assistantAction.cancelled}`} action={assistantAction} onClose={()=>setAssistantAction(null)}/>}
       {stationNoteModal && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
           <div className="bg-white rounded-xl shadow-2xl w-full max-w-sm overflow-hidden animate-in fade-in zoom-in duration-200">

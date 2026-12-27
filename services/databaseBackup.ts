@@ -8,7 +8,7 @@ export const BACKUP_CATEGORIES = [
  ['health_load','健管 Slot 與同步紀錄'],['logs','操作紀錄'],
 ] as const;
 export const BACKUP_TABLE_LABELS:Record<string,string>={
- administrative_shifts:'行政班表',administrative_staff:'行政人員',anesthesia_shifts:'麻護班表',anesthesia_staff:'麻護人員',
+ assistant_cancellations:'工讀助理當日取消紀錄',administrative_shifts:'行政班表',administrative_staff:'行政人員',anesthesia_shifts:'麻護班表',anesthesia_staff:'麻護人員',
  cloud_schedule_entries:'影像雲排班',doctor_shifts:'醫師班表',doctors:'醫師人員與個人週期',equipment_visit_monthly:'設備月統計',
  exam_duration_standards:'檢查標準時間',gene_appointments:'基因預約',health_mgmt_load_daily:'健管 Slot 與負載量',
  health_mgmt_load_sync_days:'健管同步紀錄',health_mgmt_personal_cycles:'健管個人週期',health_mgmt_shifts:'健管班表',

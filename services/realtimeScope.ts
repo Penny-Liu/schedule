@@ -4,6 +4,7 @@ import {PERMISSIONS as P,UserRole,type User} from '../types';
 export function pageRealtimeTables(user:User,page:string){
  const plan=pageDataPlan(user,page),tables=new Set<string>(['settings','users']);
  if(plan.radio||plan.radioSupport)tables.add('shifts');
+ if(plan.assistants)tables.add('assistant_cancellations');
  if(plan.leaves||user.isRadiographer||[UserRole.SYSTEM_ADMIN,UserRole.SUPERVISOR].includes(user.role))tables.add('leaves');
  if(plan.doctors)tables.add('doctors');
  if(plan.doctorShifts)tables.add('doctor_shifts');

@@ -23,3 +23,8 @@ it('subscribes only statistics-capable pages to compact source notices, not raw 
  for(const page of ['dashboard','leave','health_mgmt','physician_schedule'])expect(pageRealtimeTables(admin,page)).not.toContain('statistics_source_notifications');
  for(const page of ['statistics','skill_dashboard'])for(const table of ['radiographer_daily_workload','radiographer_workload','radiographer_teaching_allocations'])expect(pageRealtimeTables(admin,page)).not.toContain(table);
 });
+
+it('shares assistant cancellation updates only on pages that read the imported assistant list',()=>{
+ for(const page of ['dashboard','physician_schedule','cloud_schedule'])expect(pageRealtimeTables(admin,page)).toContain('assistant_cancellations');
+ for(const page of ['health_mgmt','statistics','settings'])expect(pageRealtimeTables(admin,page)).not.toContain('assistant_cancellations');
+});
