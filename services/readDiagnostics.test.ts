@@ -28,3 +28,10 @@ it('counts failed GETs without storing the error text',async()=>{
  expect(readDiagnostics().metrics[0]).toMatchObject({failures:1,requests:1,bytes:0});
  expect(JSON.stringify(readDiagnostics())).not.toContain('sensitive');
 });
+it('measures only the allowlisted read-only compact RPC and keeps query arguments out of diagnostics',async()=>{
+ setReadDiagnostics(true);const fetcher=createDiagnosticFetch(async()=>new Response(JSON.stringify({version:1,columns:['name'],rows:[['private-name']]})));
+ await fetcher('https://example.com/rest/v1/rpc/get_exam_duration_rows_compact',{method:'POST',body:JSON.stringify({p_staff_names:['private-name']})});
+ await vi.waitFor(()=>expect(readDiagnostics().metrics[0]).toMatchObject({table:'耗時精簡讀取 RPC',requests:1,rows:1}));
+ expect(JSON.stringify(readDiagnostics())).not.toContain('private-name');
+ await fetcher('https://example.com/rest/v1/rpc/other_function',{method:'POST'});expect(readDiagnostics().metrics).toHaveLength(1);
+});

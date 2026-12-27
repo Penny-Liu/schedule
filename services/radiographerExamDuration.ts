@@ -1,3 +1,4 @@
+import {fetchCompactDurationPage} from './compactExamDuration';
 import {readConsistentSnapshot} from './snapshotConsistency';
 import {fetchStatisticsSyncStatus} from './statisticsSyncStatus';
 import { supabase } from './supabaseClient';
@@ -54,11 +55,18 @@ export async function fetchExamDuration(from: string, to: string, signal?: Abort
     const {data,error}=await query;if(error)throw error;
     return (data||[]) as DurationSyncDay[];
   };
+  let compactAvailable=typeof supabase.rpc==='function';
+  const compactMode=filters?.qualityOnly?'quality':filters?.summaryOnly?'summary':null;
   const result=await readConsistentSnapshot({
     readMarkers,
     readRows:async()=>{
     const rows: ExamDurationRow[] = [];
   for (let offset = 0; ; offset += 1000) {
+    if(compactAvailable&&compactMode){
+      const compact=await fetchCompactDurationPage(supabase,{from,to,mode:compactMode,offset,staffNames:filters?.staffNames,metricScopes:filters?.metricScopes,signal});
+      if(compact!==null){rows.push(...compact as unknown as ExamDurationRow[]);if(compact.length<1000)break;continue;}
+      compactAvailable=false;
+    }
     let query = supabase.from('radiographer_exam_duration_daily').select(filters?.qualityOnly?`${durationIdentityFields},synced_at,algorithm,${durationQualityFields.join(',')}`:filters?.summaryOnly?`${durationIdentityFields},total_count,valid_count,claustrophobia_count,duration_histogram,synced_at,algorithm`:'*')
       .gte('exam_date', from).lte('exam_date', to)
       .order('exam_date').order('metric_scope').order('radiographer_id').order('category').order('exam_name').order('location').order('resource_name')
