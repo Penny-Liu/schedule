@@ -574,7 +574,7 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
         if(!active||epoch!==db.getPageReadEpoch())return;setCycleDailyData(daily);setSavedTeachingAllocations(teaching);setTrialWorkloadReady(true);setReportRead({key:dailyWorkloadScopeKey,checkedAt:new Date().toISOString(),error:""});setCycleDailyDataDebug(`Success: fetched ${daily.length} rows, range: ${minDate} to ${maxDate}`);
       }).catch(error=>{if(active&&epoch===db.getPageReadEpoch()){setCycleDailyDataDebug(`Error: ${error.message}, range: ${minDate} to ${maxDate}`);setTrialWorkloadReady(false);setReportRead({key:"",checkedAt:"",error:error.message||"讀取失敗"});throw error;}}).finally(()=>{if(pendingEpoch===epoch)pending=null;});return pending;
     };
-    void load().catch(()=>{});const unregister=db.registerPageRefresher(load,()=>!workloadEditRef.current);return()=>{active=false;unregister();};
+    void load().catch(()=>{});const unregister=db.registerPageRefresher(load,()=>!workloadEditRef.current,["daily","teaching","monthly","staff","roster"]);return()=>{active=false;unregister();};
   },[dailyWorkloadScopeKey,refreshCycleDailyDataTrigger]);
 
   useEffect(() => {

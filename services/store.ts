@@ -1,3 +1,4 @@
+import {PageReadVersions} from './pageReadVersions';
 import {recordAuthVersionCheck,recordAuthMetadataReuse} from './readDiagnostics';
 import {readAuthMetadataVersions,refreshVersionedAuthMetadata,type AuthMetadataBaseline} from './authMetadataVersions';
 import {inheritHMCycleOrder,orderHMStations} from './healthMgmtRoster';
@@ -293,6 +294,7 @@ class Store {
   private bufferedChanges:{table:string;payload:any}[]=[];
   private statisticsSourceRevision=0;
   private statisticsSourcePending=false;
+  private statisticsSourceDirty=new Set<string>();
   private statisticsSourceSeen=new Map<string,string>();
   private statisticsSourceTimer:ReturnType<typeof setTimeout>|undefined;
   private statisticsSourceRunning=false;
@@ -310,7 +312,7 @@ class Store {
       void (async()=>{
         // A recovery already in flight may have read its sources before this notice.
         if(this.recoveryPromise)await this.recoveryPromise;
-        if(current()&&this.statisticsSourcePending)await this.requestPageRecovery('realtime');
+        if(current()&&this.statisticsSourcePending)await this.requestPageRecovery('source');
       })().finally(()=>{
         if(runId!==this.statisticsSourceRunId)return;
         this.statisticsSourceRunning=false;
@@ -321,11 +323,11 @@ class Store {
   private receiveStatisticsSourceNotice(payload:any){
     const row=payload.new;
     if(!row||!['daily','monthly','teaching','staff','roster'].includes(row.source)||typeof row.version!=='string'||this.statisticsSourceSeen.get(row.source)===row.version)return;
-    this.statisticsSourceSeen.set(row.source,row.version);this.statisticsSourceRevision++;this.statisticsSourcePending=true;
+    this.statisticsSourceSeen.set(row.source,row.version);this.statisticsSourceDirty.add(row.source);this.statisticsSourceRevision++;this.statisticsSourcePending=true;
     this.notifyListeners();this.scheduleStatisticsSourceRefresh();
   }
 
-  private pageRefreshers=new Set<{page:string;identity:string;run:()=>Promise<unknown>;allowed:()=>boolean}>();
+  private pageRefreshers=new Set<{page:string;identity:string;run:()=>Promise<unknown>;allowed:()=>boolean;sources?:string[]}>();
   private visiblePeriods=new Map<string,{start:string;end:string}>();
   private visibleStatistics=new Map<string,{kind:'doctor'|'radiographer'|'healthMgmt';ranges:StatisticsRange[]}>();
   private recoveryStatus={refreshing:false,error:'',blocked:false,lastSuccess:0};
@@ -556,11 +558,14 @@ class Store {
       for (const range of gaps) {
         const { startDate, endDate } = range;
         const inRange = (row: { date: string }) => row.date >= startDate && row.date <= endDate;
-        const requests = [kind === "healthMgmt" ? this.fetchHealthMgmtShiftsByRange(startDate,endDate) : this.fetchDoctorShiftsByRange(startDate, endDate)];
+        const targets=kind==='healthMgmt'?['health_mgmt_shifts']:kind==='radiographer'?['doctor_shifts','shifts','leaves','cloud_schedule_entries']:['doctor_shifts'];
+        const proof=await this.pageVersions.begin(supabase,`statistics:${kind}:${scope}`,targets,startDate,endDate,!!this.currentUser?.authUserId);assertActor();
+        const empty=()=>Promise.resolve({data:null,error:null});
+        const requests = [kind === "healthMgmt" ? (proof.needs('health_mgmt_shifts')?this.fetchHealthMgmtShiftsByRange(startDate,endDate):empty()) : (proof.needs('doctor_shifts')?this.fetchDoctorShiftsByRange(startDate,endDate):empty())];
         if (kind === "radiographer") requests.push(
-          this.fetchShiftsByRange(startDate, endDate),
-          this.fetchPaginated("leaves", q => q.gte("endDate", startDate).lte("startDate", endDate).order("id")),
-          this.fetchPaginated("cloud_schedule_entries", q => q.gte("date", startDate).lte("date", endDate).order("id")),
+          proof.needs('shifts')?this.fetchShiftsByRange(startDate, endDate):empty(),
+          proof.needs('leaves')?this.fetchPaginated("leaves", q => q.gte("endDate", startDate).lte("startDate", endDate).order("id")):empty(),
+          proof.needs('cloud_schedule_entries')?this.fetchPaginated("cloud_schedule_entries", q => q.gte("date", startDate).lte("date", endDate).order("id")):empty(),
         );
         const results = await Promise.all(requests);
         assertActor();
@@ -568,21 +573,22 @@ class Store {
         if (failure) throw new Error(`班表資料未完整載入：${failure.error?.message || "請重試"}`);
         const parse = (rows: any[]) => rows.map(row => { const mapped = { ...row }; this.mapFromDbFields(mapped); return mapped; });
         const replace = <T extends { date: string }>(old: T[], rows: T[]) => [...old.filter(row => !inRange(row)), ...rows];
-        if(kind === "healthMgmt") {
+        if(kind === "healthMgmt" && results[0].data) {
           this.healthMgmtShifts=replace(this.healthMgmtShifts,parse(results[0].data).map(row=>{
             const [task,location]=String(row.task||'').split('@@');
             return {...row,task:task||undefined,location:location||row.location};
           }));
-        } else this.doctorShifts = replace(this.doctorShifts, parse(results[0].data));
+        } else if(kind!=="healthMgmt" && results[0].data) this.doctorShifts = replace(this.doctorShifts, parse(results[0].data));
         if (kind === "radiographer") {
-          this.shifts = replace(this.shifts, parse(results[1].data));
+          if(results[1].data)this.shifts = replace(this.shifts, parse(results[1].data));
           const overlaps = (row: LeaveRequest) => row.endDate >= startDate && row.startDate <= endDate;
-          this.leaves = [...this.leaves.filter(row => !overlaps(row)), ...parse(results[2].data)];
-          this.cloudScheduleEntries = replace(this.cloudScheduleEntries, results[3].data.map((e: any) => ({
+          if(results[2].data)this.leaves = [...this.leaves.filter(row => !overlaps(row)), ...parse(results[2].data)];
+          if(results[3].data)this.cloudScheduleEntries = replace(this.cloudScheduleEntries, results[3].data.map((e: any) => ({
             id: e.id, date: e.date, doctorId: e.doctor_id,
             assistantIds: e.assistant_ids || [], proofreaderUserId: e.proofreader_user_id,
           })));
         }
+        await proof.finish(()=>{try{assertActor();return true;}catch{return false;}});assertActor();
         this.statisticsCoverage.set(key, mergeStatisticsRanges([...(this.statisticsCoverage.get(key) || []), range]));
         this.notifyListeners();
       }
@@ -592,6 +598,7 @@ class Store {
     return tracked;
   }
 
+  private pageVersions=new PageReadVersions();
   private pageLoads=new Map<string,{pending:number;error:string;year:number;month:number}>();
   getPageLoadStatus(page:string){return this.pageLoads.get(page)||{pending:0,error:'',year:0,month:0};}
 
@@ -628,21 +635,24 @@ class Store {
   private async readPageMonth(year:number,month:number,page:string,assertActor:()=>void){
     const {startDate,endDate,startMonth,endMonth}=pageDateWindow(year,month,page,this.settings);
     const plan=pageDataPlan(this.currentUser!,page);
+    const targets=[...(plan.radio||plan.radioSupport?['shifts']:[]),...(plan.hm||plan.hmSupport?['health_mgmt_shifts']:[]),...(plan.doctorShifts?['doctor_shifts']:[]),...(plan.anesthesia?['anesthesia_shifts']:[]),...(plan.workloads?['radiographer_workload']:[]),...(plan.leaves?['leaves']:[]),...(plan.meeting?['meeting_room_bookings']:[]),...(plan.gene?['gene_appointments']:[]),...(plan.cloud?['cloud_schedule_entries']:[])];
+    const proof=await this.pageVersions.begin(supabase,`month:${page}:${dataUserKey(this.currentUser)}`,targets,startDate,endDate,!!this.currentUser?.authUserId);assertActor();
+    const needs=(table:string)=>proof.needs(table);
     const empty=()=>Promise.resolve({data:null,error:null});
-    const shiftsReq=plan.radio?this.fetchShiftsByRange(startDate,endDate):plan.radioSupport?this.fetchShiftsByRange(startDate,endDate,q=>q.or('station.ilike.%主%,station.ilike.%輔%,station.ilike.%場控%,specialRoles.cs.["輔班"]')):empty();
-    const hmShiftsReq=plan.hm?this.fetchHealthMgmtShiftsByRange(startDate,endDate):plan.hmSupport?this.fetchHealthMgmtShiftsByRange(startDate,endDate,q=>q.or('task.ilike.%主控%,station.ilike.%主控%,task.ilike.%輔控%,station.ilike.%輔控%,task.ilike.%專案%')):empty();
-    const dShiftsReq=plan.doctorShifts?this.fetchDoctorShiftsByRange(startDate,endDate):empty();
-    const aneShiftsReq=plan.anesthesia?this.fetchAnesthesiaShiftsByRange(startDate,endDate):empty();
-    const workloadsReq=plan.workloads?this.fetchWorkloadsByRange(startMonth,endMonth):empty();
-    const leavesReq=plan.leaves?this.fetchLeavesByRange(startDate,endDate):empty();
-    const meetingRoomsReq=plan.meeting?this.fetchMeetingRoomsByRange(startDate,endDate):empty();
-    const geneReq=plan.gene?this.fetchPaginated('gene_appointments',q=>q.gte('date',startDate).lte('date',endDate).order('id')):empty();
+    const shiftsReq=needs('shifts')&&plan.radio?this.fetchShiftsByRange(startDate,endDate):needs('shifts')&&plan.radioSupport?this.fetchShiftsByRange(startDate,endDate,q=>q.or('station.ilike.%主%,station.ilike.%輔%,station.ilike.%場控%,specialRoles.cs.["輔班"]')):empty();
+    const hmShiftsReq=needs('health_mgmt_shifts')&&plan.hm?this.fetchHealthMgmtShiftsByRange(startDate,endDate):needs('health_mgmt_shifts')&&plan.hmSupport?this.fetchHealthMgmtShiftsByRange(startDate,endDate,q=>q.or('task.ilike.%主控%,station.ilike.%主控%,task.ilike.%輔控%,station.ilike.%輔控%,task.ilike.%專案%')):empty();
+    const dShiftsReq=needs('doctor_shifts')&&plan.doctorShifts?this.fetchDoctorShiftsByRange(startDate,endDate):empty();
+    const aneShiftsReq=needs('anesthesia_shifts')&&plan.anesthesia?this.fetchAnesthesiaShiftsByRange(startDate,endDate):empty();
+    const workloadsReq=needs('radiographer_workload')&&plan.workloads?this.fetchWorkloadsByRange(startMonth,endMonth):empty();
+    const leavesReq=needs('leaves')&&plan.leaves?this.fetchLeavesByRange(startDate,endDate):empty();
+    const meetingRoomsReq=needs('meeting_room_bookings')&&plan.meeting?this.fetchMeetingRoomsByRange(startDate,endDate):empty();
+    const geneReq=needs('gene_appointments')&&plan.gene?this.fetchPaginated('gene_appointments',q=>q.gte('date',startDate).lte('date',endDate).order('id')):empty();
     const assistantReq=plan.assistants?this.refreshAssistantData(startDate,endDate):Promise.resolve(false);
     const [shiftsRes,hmShiftsRes,dShiftsRes,aneShiftsRes,workloadsRes,leavesRes,meetingRoomsRes,assistantRes,geneRes]=await Promise.all([shiftsReq,hmShiftsReq,dShiftsReq,aneShiftsReq,workloadsReq,leavesReq,meetingRoomsReq,assistantReq,geneReq]);
     assertActor();
     const failed=[shiftsRes,hmShiftsRes,dShiftsRes,aneShiftsRes,workloadsRes,leavesRes,meetingRoomsRes,geneRes].find(result=>result.error);
     if(failed)throw new Error(`班表資料未完整載入：${failed.error?.message||'請重試'}`);
-    if(plan.cloud){await this.loadCloudScheduleData(startDate,endDate,assertActor);assertActor();}
+    if(plan.cloud&&needs('cloud_schedule_entries')){await this.loadCloudScheduleData(startDate,endDate,assertActor);assertActor();}
     const merge = (existing: any[], incoming: any[]) => {
       const incomingIds = new Set(incoming.map(i => i.id));
       return [...existing.filter(e => !incomingIds.has(e.id)), ...incoming];
@@ -651,7 +661,7 @@ class Store {
 
     if (shiftsRes.data) {
       const parsed = shiftsRes.data.map((s: any) => { const m = {...s}; this.mapFromDbFields(m); return m; });
-      this.shifts = plan.radio?merge(this.shifts.filter(row=>row.date<startDate||row.date>endDate),parsed):merge(this.shifts,parsed);
+      this.shifts = merge(this.shifts.filter(row=>row.date<startDate||row.date>endDate||!plan.radio&&!(/主|輔|場控/.test(row.station)||(row.specialRoles||[]).includes('輔班'))),parsed);
     }
     if (hmShiftsRes.data) {
       const parsed = hmShiftsRes.data.map((s: any) => {
@@ -661,7 +671,7 @@ class Store {
         m.task = task || undefined; m.location = location;
         return m;
       });
-      this.healthMgmtShifts = plan.hmSupport&&!plan.hm?merge(this.healthMgmtShifts,parsed):merge(this.healthMgmtShifts.filter(row=>row.date<startDate||row.date>endDate),parsed);
+      this.healthMgmtShifts = merge(this.healthMgmtShifts.filter(row=>row.date<startDate||row.date>endDate||!plan.hm&&!(/主控|輔控/.test(row.station)||/主控|輔控|專案/.test(row.task||''))),parsed);
     }
     if (dShiftsRes.data) {
       const parsed = dShiftsRes.data.map((s: any) => { const m = {...s}; this.mapFromDbFields(m); return m; });
@@ -731,7 +741,7 @@ class Store {
     }
     if (leavesRes.data) {
       const parsed = leavesRes.data.map((l: any) => { const m = {...l}; this.mapFromDbFields(m); return m; });
-      this.leaves = merge(this.leaves, parsed);
+      this.leaves = merge(this.leaves.filter(row=>row.endDate<startDate), parsed);
     }
     if (geneRes.data) {
         const parsed = geneRes.data.map((b) => { const m = {...b}; this.mapFromDbFields(m); return m; });
@@ -742,6 +752,7 @@ class Store {
       const parsed = meetingRoomsRes.data.map((b: any) => { const m = {...b}; this.mapFromDbFields(m); return m; });
       this.meetingRoomBookings = merge(this.meetingRoomBookings.filter(row=>row.date<startDate||row.date>endDate),parsed);
     }
+    await proof.finish(()=>{try{assertActor();return true;}catch{return false;}});assertActor();
     
     this.notifyListeners();
   }
@@ -892,14 +903,14 @@ class Store {
   private dataLoadQueue:Promise<void>=Promise.resolve();
 
   private resetModuleData(){
-    this.cancelStatisticsSourceTimer();this.statisticsSourceRunId++;this.statisticsSourceRunning=false;this.statisticsSourcePending=false;this.statisticsSourceSeen.clear();this.statisticsSourceRevision++;
+    this.cancelStatisticsSourceTimer();this.statisticsSourceRunId++;this.statisticsSourceRunning=false;this.statisticsSourcePending=false;this.statisticsSourceDirty.clear();this.statisticsSourceSeen.clear();this.statisticsSourceRevision++;
     this.shiftMutationSequences.clear();this.deletedShiftIds.clear();this.departmentDeleted.health_mgmt.clear();this.departmentDeleted.physician.clear();
     this.pageReadEpoch++;
     void this.realtime.stop();this.realtimeTables=[];this.bufferedChanges=[];this.visiblePeriods.clear();this.visibleStatistics.clear();
     if(this.recoveryTimer)clearTimeout(this.recoveryTimer);this.recoveryTimer=undefined;this.recoveryResolve?.();this.recoveryResolve=undefined;this.recoveryPromise=null;
     this.recoveryStatus={refreshing:false,error:'',blocked:false,lastSuccess:0};this.lastRecoveryKey='';this.lastRecoveryTime=0;this.needsReauthentication=false;
     this.statisticsSession++;this.pendingStatisticsReads=0;this.statisticsCoverage.clear();this.loadedMonths.clear();
-    this.initializedPages.clear();this.moduleMonths.clear();this.moduleMetadata.clear();this.moduleRequests.clear();this.pageLoads.clear();
+    this.pageVersions.clear();this.initializedPages.clear();this.moduleMonths.clear();this.moduleMetadata.clear();this.moduleRequests.clear();this.pageLoads.clear();
     this.shifts=[];this.leaves=[];this.workloads=[];this.doctors=[];this.doctorShifts=[];
     this.healthMgmtStaff=[];this.healthMgmtShifts=[];this.anesthesiaStaff=[];this.anesthesiaShifts=[];
     this.meetingRoomBookings=[];this.geneAppointments=[];this.cloudScheduleEntries=[];this.reportAssistants=[];this.assistantShifts={};this.assistantCancellations=[];this.assistantSync={pending:false,updatedAt:'',error:''};++this.assistantReadVersion;this.operationLogs=[];
@@ -928,8 +939,9 @@ class Store {
       forceMonths=visible?visibleMonthKeys(visible.start,visible.end).map(key=>{const [year,month]=key.split('-').map(Number);return {year,month};}):forceRanges.length?[]:[{year:now.getFullYear(),month:now.getMonth()+1}];
     }
     if(force){
+      this.moduleMetadata.delete('pending-leaves');
       this.statisticsSession++;this.pendingStatisticsReads=0;this.pageLoads.clear();this.moduleRequests.clear();
-      this.initializedPages.clear();this.moduleMetadata.clear();this.moduleMonths.clear();this.loadedMonths.clear();this.statisticsCoverage.clear();
+      this.initializedPages.clear();this.moduleMonths.clear();this.loadedMonths.clear();this.statisticsCoverage.clear();
     }
     const session=this.statisticsSession;
     const assertActor=()=>{if(session!==this.statisticsSession||dataUserKey(this.currentUser)!==identity)throw new Error("登入已變更，請重新載入畫面。");};
@@ -943,8 +955,10 @@ class Store {
         const records=pendingLeaves.data.map((row:any)=>{const mapped={...row};this.mapFromDbFields(mapped);return mapped;});
         this.leaves=[...this.leaves.filter(row=>row.status!==LeaveStatus.PENDING&&row.targetApproval!=='PENDING'),...records];this.moduleMetadata.add('pending-leaves');
       }
+      const metadataTargets=[...(plan.doctors?['doctors']:[]),...(plan.hmStaff?['health_mgmt_staff']:[]),...(plan.anesthesia?['anesthesia_staff']:[])];
+      const metadataProof=await this.pageVersions.begin(supabase,`metadata:${identity}`,metadataTargets,null,null,!!user.authUserId);assertActor();
       for(const [needed,table] of [[plan.doctors,'doctors'],[plan.hmStaff,'health_mgmt_staff'],[plan.anesthesia,'anesthesia_staff']] as const){
-        if(!needed||!force&&this.moduleMetadata.has(table))continue;
+        if(!needed||this.moduleMetadata.has(table)&&!metadataProof.needs(table))continue;
         const result=await this.fetchPaginated(table);assertActor();
         if(result.error)throw new Error(`人員資料載入失敗：${result.error.message}`);
         const rows=result.data.map((row:any)=>{const mapped={...row};this.mapFromDbFields(mapped);return mapped;});
@@ -953,6 +967,7 @@ class Store {
         if(table==='anesthesia_staff')this.anesthesiaStaff=rows;
         this.moduleMetadata.add(table);
       }
+      await metadataProof.finish(()=>{try{assertActor();return true;}catch{return false;}});assertActor();
       const months=refreshOptions?.visibleOnly?forceMonths:[{year:now.getFullYear(),month:now.getMonth()+1},...forceMonths];
       await Promise.all(months.map(value=>this.loadDataForMonth(value.year,value.month,{requireComplete:true,page:target,trackView:false})));assertActor();
       if(forceRanges.length&&statisticsKind){await this.loadStatisticsRanges(statisticsKind,forceRanges,true);assertActor();}
@@ -1301,8 +1316,8 @@ class Store {
   getActiveDataPage(){return this.activeDataPage;}
   isPageActive(){return this.foreground&&this.online;}
   subscribePageActivity(listener:(active:boolean)=>void){this.activityListeners.add(listener);return()=>{this.activityListeners.delete(listener);};}
-  registerPageRefresher(run:()=>Promise<unknown>,allowed:()=>boolean=()=>true){
-    const entry={page:this.activeDataPage,identity:dataUserKey(this.currentUser),run,allowed};this.pageRefreshers.add(entry);return()=>{this.pageRefreshers.delete(entry);};
+  registerPageRefresher(run:()=>Promise<unknown>,allowed:()=>boolean=()=>true,sources?:string[]){
+    const entry={page:this.activeDataPage,identity:dataUserKey(this.currentUser),run,allowed,sources};this.pageRefreshers.add(entry);return()=>{this.pageRefreshers.delete(entry);};
   }
   private async setupRealtimeSubscription(){
     const user=this.currentUser;
@@ -1324,7 +1339,7 @@ class Store {
       void this.realtime.stop();this.realtimeInterrupted=true;
       if(wasActive){
         this.pageReadEpoch++;this.statisticsSession++;this.pendingStatisticsReads=0;this.cancelPageRecovery();this.bufferedChanges=[];
-        this.initializedPages.clear();this.moduleMonths.clear();this.moduleMetadata.clear();this.statisticsCoverage.clear();this.moduleRequests.clear();this.pageLoads.clear();
+        this.initializedPages.clear();this.moduleMonths.clear();this.moduleMetadata.delete('pending-leaves');this.statisticsCoverage.clear();this.moduleRequests.clear();this.pageLoads.clear();
         this.dataLoadQueue=Promise.resolve();this.statisticsLoadQueue=Promise.resolve();
       }
     }
@@ -1342,7 +1357,7 @@ class Store {
     if(this.needsReauthentication){this.recoveryStatus={...this.recoveryStatus,refreshing:false,error:'帳號或權限已變更，請重新登入後繼續',blocked:false};this.notifyListeners();return Promise.resolve();}
     const key=`${dataUserKey(user)}:${this.activeDataPage}`;
     if(this.recoveryPromise)return this.recoveryPromise;
-    if(reason!=='realtime'&&reason!=='manual'&&this.lastRecoveryKey===key&&Date.now()-this.lastRecoveryTime<5000&&!this.realtimeInterrupted)return Promise.resolve();
+    if(reason!=='realtime'&&reason!=='source'&&reason!=='manual'&&this.lastRecoveryKey===key&&Date.now()-this.lastRecoveryTime<5000&&!this.realtimeInterrupted)return Promise.resolve();
     const page=this.activeDataPage,identity=dataUserKey(user),epoch=this.pageReadEpoch;
     this.recoveryStatus={...this.recoveryStatus,refreshing:true,error:'',blocked:false};this.notifyListeners();
     const pending=new Promise<void>(resolve=>{
@@ -1360,7 +1375,10 @@ class Store {
     this.recoveryPromise=pending;return pending;
   }
   private async recoverPage(user:User,page:string,identity:string,epoch:number,reason:string){
-    const sourceRevision=this.statisticsSourceRevision;
+    if(reason==='manual')this.pageVersions.clear();
+    const sourceRevision=this.statisticsSourceRevision,sources=new Set(this.statisticsSourceDirty);
+    const noticeRefresh=reason==='source';
+    const sourceOnly=noticeRefresh&&sources.size>0&&[...sources].every(source=>source==='daily'||source==='teaching');
     const current=()=>epoch===this.pageReadEpoch&&dataUserKey(this.currentUser)===identity&&this.activeDataPage===page&&this.isPageActive();
     if(!current())return;
     if(user.authUserId){
@@ -1382,10 +1400,10 @@ class Store {
       this.recoveryStatus={...this.recoveryStatus,blocked:true,error:'有未儲存的變更，請先儲存或放棄，再重新核對資料。'};return;
     }
 
-    await this.initializeDataForUser(user,true,page,{visibleOnly:true});if(!current())return;
-    await Promise.all([...this.pageRefreshers].filter(entry=>entry.page===page&&entry.identity===identity).map(entry=>this.pageRefreshers.has(entry)?entry.run():Promise.resolve()));
+    if(!sourceOnly){await this.initializeDataForUser(user,true,page,{visibleOnly:true});if(!current())return;}
+    await Promise.all([...this.pageRefreshers].filter(entry=>entry.page===page&&entry.identity===identity&&(!noticeRefresh||!entry.sources||entry.sources.some(source=>sources.has(source)))).map(entry=>this.pageRefreshers.has(entry)?entry.run():Promise.resolve()));
     if(!current())return;
-    if(sourceRevision===this.statisticsSourceRevision){this.statisticsSourcePending=false;this.cancelStatisticsSourceTimer();}
+    if(sourceRevision===this.statisticsSourceRevision){this.statisticsSourceDirty.clear();this.statisticsSourcePending=false;this.cancelStatisticsSourceTimer();}
     this.realtimeInterrupted=!this.realtime.isConnected;this.lastRecoveryKey=`${identity}:${page}`;this.lastRecoveryTime=Date.now();
     this.recoveryStatus={refreshing:true,error:this.realtimeInterrupted?'目前資料已核對，即時連線仍在重連。':'',blocked:this.realtimeInterrupted,lastSuccess:Date.now()};
   }
@@ -1402,6 +1420,7 @@ class Store {
     return 'updated';
   }
   private receivePageChange(table:string,payload:any){
+    this.pageVersions.invalidate(table);
     if(table==='statistics_source_notifications'){this.receiveStatisticsSourceNotice(payload);return;}
     if(this.pendingStatisticsReads||this.moduleRequests.size||this.getPageLoadStatus(this.activeDataPage).pending||this.recoveryStatus.refreshing){this.bufferedChanges.push({table,payload});return;}
     this.applyPageChange(table,payload);

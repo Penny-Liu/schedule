@@ -9,9 +9,7 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: health-mgmt-slot-sync
-  cancel-in-progress: false
+# Database leases queue overlapping work without GitHub replacing pending correction runs.
 
 jobs:
   sync:

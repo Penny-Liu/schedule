@@ -31,7 +31,7 @@ export default function ExamDurationAnalysis({ currentUser }: { currentUser: Use
       setStandardsLoading(true);
       pending=fetchSharedDurationStandards().then(values=>{if(active&&epoch===db.getPageReadEpoch()){setStandards(values);setStandardsError('');}}).catch(error=>{if(active&&epoch===db.getPageReadEpoch()){setStandardsError('無法取得最新全科標準，已暫停比較與圖卡輸出；請重新整理後再確認。');throw error;}}).finally(()=>{if(pendingEpoch===epoch)pending=null;if(active&&epoch===db.getPageReadEpoch())setStandardsLoading(false);});return pending;
     };
-    void reload().catch(()=>{});const unsubscribe=subscribeDurationStandards(()=>{void reload().catch(()=>{});}),unregister=db.registerPageRefresher(reload);
+    void reload().catch(()=>{});const unsubscribe=subscribeDurationStandards(()=>{void reload().catch(()=>{});}),unregister=db.registerPageRefresher(reload,()=>true,[]);
     return()=>{active=false;unsubscribe();unregister();};
   },[currentUser.authUserId,refresh]);
   const today = todayTaipei();
@@ -67,7 +67,7 @@ export default function ExamDurationAnalysis({ currentUser }: { currentUser: Use
       const epoch=db.getPageReadEpoch();if(pending&&pendingEpoch===epoch)return pending;pendingEpoch=epoch;setRows([]);setDays([]);setSyncStatus([]);setSyncNotice('');setError('');setLoading(true);
       pending=fetchExamDuration(queryFrom,queryTo,controller.signal,currentUser.authUserId,{summaryOnly:true}).then(data=>{if(!controller.signal.aborted&&epoch===db.getPageReadEpoch()){setRows(data.rows);setDays(data.days);setSyncStatus(data.syncStatus);setSyncNotice(data.syncStatusNotice);}}).catch(error=>{if(!controller.signal.aborted&&epoch===db.getPageReadEpoch()){setError(error.message||'耗時資料讀取失敗。');throw error;}}).finally(()=>{if(pendingEpoch===epoch)pending=null;if(!controller.signal.aborted&&epoch===db.getPageReadEpoch())setLoading(false);});return pending;
     };
-    void load().catch(()=>{});const unregister=db.registerPageRefresher(load);return()=>{controller.abort();unregister();};
+    void load().catch(()=>{});const unregister=db.registerPageRefresher(load,()=>true,[]);return()=>{controller.abort();unregister();};
   },[queryFrom,queryTo,rangeValid,refresh,currentUser.authUserId]);
   useEffect(()=>{
     setQualityRows([]);setQualityError('');setQualityLoading(false);if(!qualityRequested||!rows.length||loading)return;

@@ -57,7 +57,7 @@ describe('statistics-specific loading', () => {
     let finish:any;
     fetch.mockImplementation(()=>new Promise(resolve=>{finish=resolve;}));
     const pending=db.loadStatisticsRanges('doctor',[range],true);
-    await Promise.resolve(); await Promise.resolve();
+    await vi.waitUntil(()=>typeof finish==='function');
     store.currentUser={id:'different',role:UserRole.SYSTEM_ADMIN};
     finish({data:[{id:'stale',date:'2026-10-31'}],error:null});
     await expect(pending).rejects.toThrow('登入已變更');

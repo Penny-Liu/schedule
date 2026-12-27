@@ -31,7 +31,7 @@ const execute = step => new Promise((resolve,reject)=>{
   const finish=error=>{if(settled)return;settled=true;clearTimeout(timeout);if(error)reject(error);else resolve();};
   const stop=()=>{child.kill('SIGTERM');finish(new Error('同步任務已停止'));};
   process.once('SIGTERM',stop);
-  const timeout=setTimeout(()=>{child.kill('SIGTERM');finish(new Error('同步任務逾時'));},9*60*1000);
+  const timeout=setTimeout(()=>{child.kill('SIGTERM');finish(new Error('同步任務逾時'));},14*60*1000);
   child.once('error',finish);
   child.once('close',code=>{process.removeListener('SIGTERM',stop);finish(code===0?undefined:new Error(`${step.script} 同步失敗（${code}）`));});
 });

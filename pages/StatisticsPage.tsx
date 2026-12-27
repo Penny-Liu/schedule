@@ -282,7 +282,7 @@ const StatisticsPage: React.FC<StatisticsPageProps> = ({ currentUser }) => {
       }
     };
     void load(statisticsLoadAttempt>0).catch(()=>{});
-    const unregister=db.registerPageRefresher(()=>load(true));
+    const unregister=db.registerPageRefresher(()=>load(true),()=>true,["staff","roster"]);
     return()=>{cancelled=true;unregister();};
   },[statisticsMonthsKey,statisticsLoadAttempt,activeTab,statisticsEpoch,statisticsPageActive]);
 

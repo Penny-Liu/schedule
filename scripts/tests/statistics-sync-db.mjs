@@ -67,6 +67,22 @@ for(const [module,base,table,marker]of [['health_mgmt',hm,'health_mgmt_load_dail
 await call('record_statistics_sync_attempt',['health_mgmt',['2026-11-21'],t1,'failed']);
 assert.equal((await query("select count(*)::int n from public.health_mgmt_load_sync_days where exam_date='2026-11-21'"))[0].n,0);
 await db.exec('reset role');
+await db.exec(await readFile(new URL('../../supabase/migrations/20261227144605_statistics_sync_range_leases.sql',import.meta.url),'utf8'));
+await db.exec('set role service_role');
+for(const [module,base,table] of [['health_mgmt',hm,'health_mgmt_load_daily'],['exam_duration',duration,'radiographer_exam_duration_daily']]){
+ const owner='11111111-1111-4111-8111-111111111111';
+ const lease=await call('statistics_sync_lease',['claim',module,owner,[day],null]);assert.equal(lease.state,'acquired');
+ await call('record_statistics_sync_attempt',[module,[day],lease.started_at,'running']);
+ const commit=rows=>call('sync_statistics_snapshot_day_leased',[module,day,JSON.stringify(rows),lease.started_at,owner]);
+ assert.ok(['changed','unchanged'].includes(await commit([{...base,synced_at:lease.started_at}])));
+ const before=await query(`select to_jsonb(t) data from public.${table} t where exam_date=$1`,[day]);
+ const invalid=module==='health_mgmt'?{...base,customer_count:-1}:{...base,valid_count:2};
+ await assert.rejects(()=>commit([invalid]));assert.deepEqual(await query(`select to_jsonb(t) data from public.${table} t where exam_date=$1`,[day]),before);
+ assert.equal(await commit([]),'changed');assert.equal((await query(`select count(*)::int n from public.${table} where exam_date=$1`,[day]))[0].n,0);
+ assert.equal(await commit([{...base,synced_at:lease.started_at}]),'changed');
+ await call('statistics_sync_lease',['complete',module,owner,[day],null]);
+}
+await db.exec('reset role');
 // Least privilege and RLS scope; no authenticated write/RPC access.
 for(const role of ['anon','authenticated']){
  assert.equal((await query("select has_function_privilege($1,'public.sync_statistics_snapshot_day(text,date,jsonb,timestamptz)','EXECUTE') allowed",[role]))[0].allowed,false);
