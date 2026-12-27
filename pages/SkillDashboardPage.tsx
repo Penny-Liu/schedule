@@ -181,7 +181,7 @@ export default function SkillDashboardPage({
     };
     const cached=cache.current.get(scopeKey);
     if(cached&&cached.expires>Date.now()){setData(cached.value);setLoadedKey(scopeKey);setLoading(false);}else void load().catch(()=>{});
-    const unregister=db.registerPageRefresher(load);return()=>{controller.abort();unregister();};
+    const unregister=db.registerPageRefresher(load,()=>true,["daily","teaching","staff","roster"]);return()=>{controller.abort();unregister();};
   },[scopeKey,refresh,rangeValid]);
   useEffect(()=>{
     if(!canRead){setStandards(null);return;}
@@ -190,7 +190,7 @@ export default function SkillDashboardPage({
       const epoch=db.getPageReadEpoch();if(pending&&pendingEpoch===epoch)return pending;pendingEpoch=epoch;
       pending=fetchSharedDurationStandards().then(result=>{if(active&&epoch===db.getPageReadEpoch()){setStandards(result);setStandardsError('');}}).catch(error=>{if(active&&epoch===db.getPageReadEpoch()){setStandards(null);setStandardsError('排程標準讀取失敗，已暫停標準時間比較。');throw error;}}).finally(()=>{if(pendingEpoch===epoch)pending=null;});return pending;
     };
-    void reload().catch(()=>{});const unsubscribe=subscribeDurationStandards(()=>{void reload().catch(()=>{});}),unregister=db.registerPageRefresher(reload);
+    void reload().catch(()=>{});const unsubscribe=subscribeDurationStandards(()=>{void reload().catch(()=>{});}),unregister=db.registerPageRefresher(reload,()=>true,[]);
     return()=>{active=false;unsubscribe();unregister();};
   },[canRead,currentUser.authUserId,refresh]);
   const loaded = loadedKey === scopeKey && !!data && !error;

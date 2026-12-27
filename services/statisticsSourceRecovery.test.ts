@@ -38,3 +38,16 @@ it('keeps a completed old-account request from cancelling the new account catch-
  notice('teaching','new-user-v1');await vi.advanceTimersByTimeAsync(801);expect(next).toHaveBeenCalledTimes(1);expect(db.isStatisticsSourceRefreshPending()).toBe(false);
  finish();await vi.advanceTimersByTimeAsync(1);expect(next).toHaveBeenCalledTimes(1);expect(db.isStatisticsSourceRefreshPending()).toBe(false);
 });
+
+it('refreshes only impacted source consumers without reloading the page or duration module',async()=>{
+ const workload=vi.fn(async()=>{}),duration=vi.fn(async()=>{}),roster=vi.fn(async()=>{});
+ db.registerPageRefresher(workload,()=>true,['daily','teaching']);db.registerPageRefresher(duration,()=>true,[]);db.registerPageRefresher(roster,()=>true,['roster']);
+ notice('daily','scoped');await vi.advanceTimersByTimeAsync(801);
+ expect(workload).toHaveBeenCalledOnce();expect(duration).not.toHaveBeenCalled();expect(roster).not.toHaveBeenCalled();expect(store.initializeDataForUser).not.toHaveBeenCalled();
+ expect(db.isStatisticsSourceRefreshPending()).toBe(false);
+});
+
+it('monthly notices still update parent monthly data without reloading unrelated duration consumers',async()=>{
+ const monthly=vi.fn(async()=>{}),duration=vi.fn(async()=>{});db.registerPageRefresher(monthly,()=>true,['monthly']);db.registerPageRefresher(duration,()=>true,[]);
+ notice('monthly','monthly-only');await vi.advanceTimersByTimeAsync(801);expect(store.initializeDataForUser).toHaveBeenCalledOnce();expect(monthly).toHaveBeenCalledOnce();expect(duration).not.toHaveBeenCalled();expect(db.isStatisticsSourceRefreshPending()).toBe(false);
+});

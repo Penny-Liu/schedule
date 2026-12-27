@@ -4,7 +4,7 @@ import {defaultHealthMgmtSyncRange} from '../services/healthMgmtSyncRange.mjs';
 import {createClient} from '@supabase/supabase-js';
 import {pathToFileURL} from 'node:url';
 import {getSalesforceSession,runSoqlQuery} from './salesforce-utils.mjs';
-import {HM_LOAD_RULES} from '../services/healthMgmtLoadRules.mjs';
+import {HM_LOAD_RULES,HM_LOAD_ALGORITHM} from '../services/healthMgmtLoadRules.mjs';
 import {buildHealthMgmtLoadSnapshots,completeHealthMgmtLoadDays} from './health-mgmt-load-summary.mjs';
 export function healthMgmtDateRange(from,to){
  const valid=v=>/^\d{4}-\d{2}-\d{2}$/.test(v||'')&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
@@ -20,13 +20,14 @@ export async function syncHealthMgmtLoad({from,to,write=false}){
   const {error}=await db.from('health_mgmt_load_sync_days').select('exam_date').limit(1);if(error)throw new Error('請先完成健管負載 SQL 更新，未寫入任何資料。');
  }
  let sourceRecords=0;
- const {rows:snapshots}=await runStatisticsSnapshotSync({db,module:'health_mgmt',days,capturedAt,load:async()=>{
+ const {rows:snapshots,joined}=await runStatisticsSnapshotSync({db,module:'health_mgmt',days,capturedAt,contract:`health-source-v1:${HM_LOAD_ALGORITHM}`,load:async(capturedAt)=>{
  const session=await getSalesforceSession();
  const names=[...new Set(HM_LOAD_RULES.flatMap(rule=>rule.names))].map(name=>"'"+name.replace(/'/g,"\\'")+"'").join(',');
  const {records}=await runSoqlQuery({...session,soql:`SELECT Id,Order__c,Order__r.Contact__c,CheckupName__c,CheckStartDate__c,Location__c,ResourceCategory__c,ProcessType__c,Checkup_Status__c FROM CheckupReservation__c WHERE CheckStartDate__c >= ${from} AND CheckStartDate__c <= ${to} AND Checkup_Status__c = '10' AND (ResourceCategory__c IN ('檢備','OphE','OphC','EntC','GynC','聽-肺','HRV-ABI','會診') OR CheckupName__c IN (${names}))`});
  sourceRecords=records.length;
  return completeHealthMgmtLoadDays(buildHealthMgmtLoadSnapshots(records,capturedAt),days,capturedAt);
  }});
+ if(joined){console.log('此範圍已由較新且成功的同步涵蓋，未重複查詢來源。');return [];}
  console.log(JSON.stringify({mode:write?'write':'audit',from,to,days:days.length,snapshots:snapshots.length,sourceRecords,unmapped:snapshots.reduce((n,r)=>n+r.unmapped_count,0),missingIdentity:snapshots.reduce((n,r)=>n+r.missing_identity_count,0)},null,2));
  return snapshots;
 }

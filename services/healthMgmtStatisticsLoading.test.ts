@@ -36,7 +36,7 @@ describe('health management statistics complete range loading',()=>{
   let finish:any;
   store.fetchHealthMgmtShiftsByRange.mockImplementation(()=>new Promise(resolve=>{finish=resolve;}));
   const pending=db.loadStatisticsRanges('healthMgmt',[range]);
-  await Promise.resolve();await Promise.resolve();
+  await vi.waitUntil(()=>typeof finish==='function');
   store.currentUser={...store.currentUser,healthMgmtLocation:'北投'};
   finish({data:[{id:'stale',date:'2026-12-01'}],error:null});
   await expect(pending).rejects.toThrow('登入已變更');

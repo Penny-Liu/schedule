@@ -32,7 +32,7 @@ export async function syncExamDuration({ from, to, write = false }) {
     await assertDurationWriteCompatibility(db);
   }
   const capturedAt = new Date().toISOString();
-  const {rows:summaries}=await runStatisticsSnapshotSync({db,module:'exam_duration',days,capturedAt,load:async()=>{
+  const {rows:summaries,joined}=await runStatisticsSnapshotSync({db,module:'exam_duration',days,capturedAt,contract:`duration-source-v1:${DURATION_ALGORITHM}`,load:async(capturedAt)=>{
   const session = await getSalesforceSession();
   const { records } = await runSoqlQuery({ ...session, soql: `
     SELECT Id, Order__c, Order__r.Care__c, Checkup__c, CheckupReservationId__c, ProcessType__c, Gender__c, CheckStartDate__c, Radiologist__c, Radiologist__r.Name,
@@ -46,6 +46,7 @@ export async function syncExamDuration({ from, to, write = false }) {
   ` });
   return buildAllExamDurationSummaries(records, capturedAt);
   }});
+  if(joined){console.log('此範圍已由較新且成功的同步涵蓋，未重複查詢來源。');return {summaries:[],diagnostics:{},joined:true};}
   const diagnostics = {};
   for (const row of summaries) {
     const group = diagnostics[`${row.metric_scope}:${row.category}`] ||= {};
