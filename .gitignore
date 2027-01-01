@@ -31,3 +31,7 @@ salesforce-daily-stats.config.json
 
 # Checkout-local Vite dependency cache
 .vite-cache/
+
+# Private one-off personnel maintenance records
+/scripts/operations/merge-hm-anesthesia-staff-20270101.*
+/docs/health-mgmt-nurse-merge-20270101.md
