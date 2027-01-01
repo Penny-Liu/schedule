@@ -1,3 +1,4 @@
+import {hmQuickAssignment} from '../services/healthMgmtQuickAssignment';
 import {hmTaskDisplay,hmLeaveTaskParts,hmLeaveTask} from "../services/healthMgmtTaskDisplay";
 import {countHMWorkingDays} from '../services/healthMgmtAttendance';
 import {HM_STATION_ROWS,hmTaskRows,hmOtherTasks,hmSiteAssignment} from '../services/healthMgmtStationRows';
@@ -268,6 +269,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
   const [quickScheduleStation, setQuickScheduleStation] = useState("");
   const [quickScheduleTask, setQuickScheduleTask] = useState<string[]>([]);
   const [quickScheduleLocation, setQuickScheduleLocation] = useState("");
+  const [quickScheduleLeaveType,setQuickScheduleLeaveType]=useState("");
   const [quickScheduleTime, setQuickScheduleTime] = useState("");
   const [isReorderMode, setIsReorderMode] = useState(false);
 
@@ -506,6 +508,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
     task?: string,
     location?: string,
     reviewed?: HealthMgmtShift[],
+    time?: string,
   ) => {
     if (isHmReadOnly) return;
 
@@ -533,6 +536,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
             station: station || "",
             task,
             location,
+            ...(time!==undefined?{time}:{}),
           },baseline);
         }
       } else if (station || task || location) {
@@ -543,6 +547,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
           station: station || "",
           task,
           location,
+          ...(time!==undefined?{time}:{}),
         };
         await db.upsertHealthMgmtShift(newShift,baseline);
       }
@@ -558,18 +563,9 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
 
     try {
       if (isQuickScheduleMode && !openEditor) {
-        // Quick apply
-        const fullStation = quickScheduleTime
-          ? `${quickScheduleTime} ${quickScheduleStation}`
-          : quickScheduleStation;
-        await handleUpdateShift(
-          userId,
-          date,
-          fullStation,
-          quickScheduleTask.length > 0
-            ? quickScheduleTask.join(",")
-            : undefined,
-        );
+        const baseline=shifts.filter(s=>s.userId===userId&&s.date===date);
+        const assignment=hmQuickAssignment({station:quickScheduleStation,tasks:quickScheduleTask,leaveType:quickScheduleLeaveType,location:quickScheduleLocation,time:quickScheduleTime},baseline[0]);
+        await handleUpdateShift(userId,date,assignment.station,assignment.task,assignment.location,baseline,assignment.time);
       } else {
         // Open Inline Popup
         setSelectedCell({ userId, date,reviewed:shifts.filter(s=>s.userId===userId&&s.date===date) });
@@ -1807,7 +1803,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
         return;
 
       const user = healthMgmtStaff.find((u) => u.id === shift.userId);
-      if (!user) return;
+      if (!user || user.isActive === false) return;
 
       if (
         currentLoc !== "全部" &&
@@ -2455,7 +2451,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                     <span className="text-[10px] text-indigo-400 font-black mr-1 whitespace-nowrap">
                       崗位：
                     </span>
-                    {[...hmStations, "清除"].map((st) => (
+                    {[...new Set([...hmStations,"假"]), "清除"].map((st) => (
                       <button
                         key={st}
                         onClick={() => {
@@ -2463,8 +2459,11 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                             setQuickScheduleStation("");
                             setQuickScheduleTask([]);
                             setQuickScheduleTime("");
+                            setQuickScheduleLocation("");setQuickScheduleLeaveType("");
+                          } else if(st==="假"){
+                            setQuickScheduleStation("假");setQuickScheduleTask([]);setQuickScheduleTime("");setQuickScheduleLocation("");
                           } else {
-                            setQuickScheduleStation(st);
+                            setQuickScheduleStation(st);setQuickScheduleLeaveType("");
                             setQuickScheduleTask(previous=>previous.filter(task=>db.getHealthMgmtStationTasks(currentUserLocation,st).includes(task)));
                           }
                         }}
@@ -2473,7 +2472,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                           (quickScheduleStation === st ||
                           (st === "清除" &&
                             !quickScheduleStation &&
-                            !quickScheduleTask)
+                            quickScheduleTask.length===0&&!quickScheduleTime&&!quickScheduleLocation)
                             ? st === "清除"
                               ? "bg-red-100 text-red-700 border-red-200"
                               : "bg-teal-600 text-white border-teal-700"
@@ -2486,6 +2485,12 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                       </button>
                     ))}
                   </div>
+                  {quickScheduleStation==="假" ? (
+                    <div className="flex items-center gap-1 flex-wrap">
+                      <span className="text-[10px] text-rose-500 font-black mr-1">假別：</span>
+                      {[...new Set([...hmLeaveTypes,"off"])].map(leave=><button type="button" key={leave} onClick={()=>setQuickScheduleLeaveType(leave===quickScheduleLeaveType?"":leave)} className={`px-2 py-0.5 rounded text-[10px] font-bold border ${quickScheduleLeaveType===leave?"bg-rose-600 text-white border-rose-700":"bg-white text-rose-700 border-rose-200 hover:bg-rose-50"}`}>{leave}</button>)}
+                    </div>
+                  ) : <>
                   <div className="flex items-center gap-1 flex-wrap">
                     <span className="text-[10px] text-indigo-400 font-black mr-1 whitespace-nowrap">
                       任務：
@@ -2534,6 +2539,11 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                       </button>
                     ))}
                   </div>
+                  <div className="flex items-center gap-1 flex-wrap">
+                    <span className="text-[10px] text-indigo-400 font-black mr-1">地點：</span>
+                    {["",...LOCATIONS].map(loc=><button type="button" key={loc||"keep"} onClick={()=>setQuickScheduleLocation(loc)} className={`px-2 py-0.5 rounded text-[10px] font-bold border ${quickScheduleLocation===loc?"bg-slate-800 text-white border-slate-900":"bg-white text-gray-600 border-gray-200 hover:bg-gray-50"}`}>{loc||"原地點"}</button>)}
+                  </div>
+                  </>}
                 </div>
               )}
             </div>
@@ -3073,7 +3083,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                             : "hover:bg-gray-50";
                           if (isQuickScheduleMode) {
                             cellBg =
-                              quickScheduleStation || quickScheduleTask
+                              quickScheduleStation || quickScheduleTask.length || quickScheduleLocation || quickScheduleTime
                                 ? "hover:bg-indigo-50"
                                 : "hover:bg-red-50";
                           } else if (hasContent) {
@@ -3185,8 +3195,9 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                                         {quickScheduleStation}
                                       </span>
                                       <span className="text-[10px] font-bold text-indigo-600">
-                                        {quickScheduleTask.join(",")}
+                                        {quickScheduleStation==="假"?quickScheduleLeaveType:quickScheduleTask.join(",")}
                                       </span>
+                                      {quickScheduleStation!=="假"&&quickScheduleLocation&&<span className="text-[10px] text-slate-600">{quickScheduleLocation}</span>}
                                     </div>
                                   ) : null}
                                 </div>
