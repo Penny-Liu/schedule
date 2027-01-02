@@ -37,6 +37,17 @@ export function emphasizeMonthlyNames(sheet:Worksheet,names:string[]){
  });
  sheet.pageSetup={...sheet.pageSetup,printTitlesColumn:'A:A'};
 }
+
+/** Apply after formatting: age, name, then the existing monthly metrics. */
+export function placeMonthlyAgeBeforeName(sheet:Worksheet){
+ moveMonthlyNameFirst(sheet,2);
+ sheet.getColumn(1).width=7;
+ sheet.getColumn(2).width=14;
+ sheet.views=sheet.views.map(view=>view.state==='frozen'
+  ? {...view,xSplit:2,topLeftCell:`C${(view.ySplit||0)+1}`}
+  : view);
+ sheet.pageSetup={...sheet.pageSetup,printTitlesColumn:'A:B'};
+}
 export const skillMatrixColumns=REPORT_SKILL_GROUPS.flatMap(group=>RADIOGRAPHER_SKILLS.filter(s=>s.category===group.category));
 export function writeSkillReviewMatrix(sheet:Worksheet,rows:{name:string;group:string;user:User}[],snapshot:string,range:string){
  const total=3+skillMatrixColumns.length;

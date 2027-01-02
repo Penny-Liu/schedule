@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import ExcelJS from 'exceljs';
 import {describe,it,expect} from 'vitest';
 import type {User} from '../types';
-import {moveMonthlyNameFirst,emphasizeMonthlyNames,writeSkillReviewMatrix,optimizeMonthlyReadability,setMonthlyReportTitle} from './monthlyReportLayout';
+import {moveMonthlyNameFirst,emphasizeMonthlyNames,writeSkillReviewMatrix,optimizeMonthlyReadability,setMonthlyReportTitle,placeMonthlyAgeBeforeName} from './monthlyReportLayout';
 import {addTenureColumn,addMonthlyReportColumn} from './radiographerTenure';
 import {finalizeExcelWorksheet} from './excelReportUtils';
 describe('monthly review layout',()=>{
@@ -21,6 +21,15 @@ describe('monthly review layout',()=>{
   expect(saved.getCell('A2').value).toBe('姓名');expect(saved.getCell('A3').master.address).toBe('A2');expect(saved.getCell('H2').master.address).toBe('G2');
   expect((saved.getRow(5).values as ExcelJS.CellValue[]).slice(1,5)).toEqual(['姓名','年紀','年資','已具備技能']);
   expect(saved.views[0]).toMatchObject({state:'frozen',xSplit:1,ySplit:3});expect(saved.getCell('A4').font.bold).toBe(true);expect(saved.pageSetup.printTitlesColumn).toBe('A:A');
+  placeMonthlyAgeBeforeName(saved);
+  const finalBook=new ExcelJS.Workbook();await finalBook.xlsx.load(await reopened.xlsx.writeBuffer());const finalSheet=finalBook.getWorksheet('工作量統計')!;
+  expect(Array.from({length:8},(_,i)=>finalSheet.getCell(4,i+1).value)).toEqual([35,'同仁甲','5.0年','2／12',null,null,123,456]);
+  expect(finalSheet.getCell('A2').value).toBe('年紀');expect(finalSheet.getCell('B2').value).toBe('姓名');
+  expect(finalSheet.getCell('B3').master.address).toBe('B2');expect(finalSheet.getCell('H2').master.address).toBe('G2');
+  expect((finalSheet.getRow(5).values as ExcelJS.CellValue[]).slice(1,5)).toEqual(['年紀','姓名','年資','已具備技能']);
+  expect(finalSheet.views[0]).toMatchObject({state:'frozen',xSplit:2,ySplit:3,topLeftCell:'C4'});
+  expect(finalSheet.getCell('B4').font).toMatchObject({bold:true,size:12});expect(finalSheet.getColumn(5).hidden).toBe(true);
+  expect(finalSheet.pageSetup.printTitlesColumn).toBe('A:B');
   if(process.env.MONTHLY_REPORT_PREVIEW)await fs.writeFile(process.env.MONTHLY_REPORT_PREVIEW,Buffer.from(await book.xlsx.writeBuffer()));
  });
  it('groups all twelve skills horizontally with one colored row per person',async()=>{
