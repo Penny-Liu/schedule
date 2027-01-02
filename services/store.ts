@@ -2949,6 +2949,7 @@ class Store {
   async deleteHealthMgmtShift(userId:string,date:string,reviewed:HealthMgmtShift[]=this.getHealthMgmtShifts()){
     const before=reviewed.filter(s=>s.userId===userId&&s.date===date);
     await this.commitDepartment('health_mgmt',[departmentGroup('health_mgmt',userId,date,before,before.map(s=>({id:s.id,delete:true})))]);
+    if(before.length)this.logOperation('clear','health_mgmt',{date,personId:userId,personName:this.healthMgmtStaff.find(s=>s.id===userId)?.name||userId,oldValue:before.map(s=>s.station).join('、'),location:before[0].location,note:'清除當日班表'});
   }
 
   // Leaves

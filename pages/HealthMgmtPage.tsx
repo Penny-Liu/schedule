@@ -1,6 +1,7 @@
+import {hmSharedEditReview,hmSharedDefaultLocation} from '../services/healthMgmtSharedEdit';
 import {hmQuickAssignment} from '../services/healthMgmtQuickAssignment';
 import {hmTaskDisplay,hmLeaveTaskParts,hmLeaveTask} from "../services/healthMgmtTaskDisplay";
-import {countHMWorkingDays} from '../services/healthMgmtAttendance';
+import {countHMWorkingDays,isHMWorkingStation} from '../services/healthMgmtAttendance';
 import {HM_STATION_ROWS,hmTaskRows,hmOtherTasks,hmSiteAssignment} from '../services/healthMgmtStationRows';
 import {hmTaskStyle,hmGroupStyle} from "../components/healthMgmt/healthMgmtStyles";
 import {beginReportExport,reportReadLabel} from "../services/reportExportGuard";
@@ -510,7 +511,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
     reviewed?: HealthMgmtShift[],
     time?: string,
   ) => {
-    if (isHmReadOnly) return;
+    if (isHmReadOnly) return false;
 
     // Enforcement: Check if station is allowed for this staff's designation
     const designation = getDesignationByStaffId(userId);
@@ -518,7 +519,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
       alert(
         `警告：該同仁身分為「${designation}」，不能安排此崗位 (${station})。`,
       );
-      return;
+      return false;
     }
 
     try {
@@ -527,30 +528,37 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
         (s) => s.userId === userId && s.date === date,
       );
 
+      const person=healthMgmtStaff.find(person=>person.id===userId);
+      if(person?.isActive===false){setScheduleWriteError("此人員已停用，請重新讀取名單");return false;}
+      const finalLocation=hmSharedDefaultLocation(person,station,location,existing,currentUserLocation);
+      if(person?.location==="全部"&&isHMWorkingStation(station)&&!finalLocation){alert("共用人員請先選擇工作地點：北投或大直。");return false;}
+      const warning=hmSharedEditReview(person,date,currentUserLocation,existing,{station,task,location:finalLocation});
+      if(warning&&!window.confirm(warning))return false;
       if (existing) {
-        if (!station && !task && !location) {
+        if (!station && !task && !finalLocation) {
           await db.deleteHealthMgmtShift(userId, date,baseline);
         } else {
           await db.upsertHealthMgmtShift({
             ...existing,
             station: station || "",
             task,
-            location,
+            location:finalLocation,
             ...(time!==undefined?{time}:{}),
           },baseline);
         }
-      } else if (station || task || location) {
+      } else if (station || task || finalLocation) {
         const newShift: HealthMgmtShift = {
           id: generateUUID(),
           userId,
           date,
           station: station || "",
           task,
-          location,
+          location:finalLocation,
           ...(time!==undefined?{time}:{}),
         };
         await db.upsertHealthMgmtShift(newShift,baseline);
       }
+      return true;
     } catch (err) {
       console.error("[HealthMgmtPage] handleUpdateShift failed:", err);
       setScheduleWriteError(err instanceof Error?err.message:"儲存未確認，請重新讀取。");
@@ -656,7 +664,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
         finalTask = taskParts.filter(Boolean).join(",") || undefined;
       }
 
-      await handleUpdateShift(
+      const saved=await handleUpdateShift(
         selectedCell.userId,
         selectedCell.date,
         finalStation,
@@ -666,6 +674,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
           : editingShiftLocation || undefined,
         selectedCell.reviewed,
       );
+      if(saved===false)return;
       setSelectedCell(null);
       setEditingShiftCustomTask("");
       setEditingLeaveType("");
@@ -1924,6 +1933,7 @@ const HealthMgmtPage: React.FC<HealthMgmtPageProps> = ({ currentUser, section = 
                     </div>
 
                     <div className="p-5 space-y-4 overflow-y-auto flex-1">
+                      {selectedCell&&healthMgmtStaff.find(person=>person.id===selectedCell.userId)?.location==="全部"&&<div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-800">北投／大直共用人員：兩院主管會調整同一份當日班表。請確認工作地點；跨院修改會再次提示。</div>}
                       <div className="space-y-1.5">
                         <label className="text-xs font-bold text-gray-500 uppercase flex justify-between">
                           <span>崗位分配 (H, G, 櫃台...)</span>
