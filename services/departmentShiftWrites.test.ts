@@ -63,3 +63,10 @@ it('explains the anonymous RPC denial without presenting it as a concurrent edit
  expect(message).toContain('安全登入');expect(message).toContain('登出後重新登入');expect(message).toContain('對應部門的排班編輯權限');
  expect(departmentWriteError({code:'42501',message:'沒有此人員所屬院區的修改權限'}).message).toBe('沒有此人員所屬院區的修改權限');
 });
+
+it('logs a confirmed HM clear, but never logs a rejected stale clear',async()=>{
+ const rpc=vi.spyOn(supabase,'rpc').mockResolvedValue({data:receipt([]),error:null} as any);
+ await db.deleteHealthMgmtShift(hm.userId,hm.date,[hm]);expect(db.logOperation).toHaveBeenCalledWith('clear','health_mgmt',expect.objectContaining({date:hm.date,personId:hm.userId,location:'北投'}));
+ vi.mocked(db.logOperation).mockClear();store.healthMgmtShifts=[hm];rpc.mockResolvedValueOnce({data:null,error:{code:'PT409',message:'資料已更新'}} as any);
+ await expect(db.deleteHealthMgmtShift(hm.userId,hm.date,[hm])).rejects.toThrow('未覆寫');expect(db.logOperation).not.toHaveBeenCalled();expect(store.healthMgmtShifts).toEqual([hm]);
+});
