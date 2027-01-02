@@ -6,7 +6,7 @@ import { useRadiographerGradeLabels } from "../hooks/useRadiographerGradeLabels"
 import { fetchGradeSummary, gradeError } from "../services/radiographerGradeData";
 import { canReadGrades, effectiveGrade, type GradeSummaryRecord } from "../services/radiographerGrades";
 import ContributionTrialPanel from "../components/workload/ContributionTrialPanel";
-import { moveMonthlyNameFirst, emphasizeMonthlyNames, writeSkillReviewMatrix, optimizeMonthlyReadability, setMonthlyReportTitle } from "../services/monthlyReportLayout";
+import { moveMonthlyNameFirst, emphasizeMonthlyNames, writeSkillReviewMatrix, optimizeMonthlyReadability, setMonthlyReportTitle, placeMonthlyAgeBeforeName } from "../services/monthlyReportLayout";
 import TalentContribution from "../components/workload/TalentContribution";
 import { buildSkillReport, contributionPerDay } from "../services/radiographerSkillReport";
 import MonthlyReportOrder from "../components/workload/MonthlyReportOrder";
@@ -3397,6 +3397,7 @@ const RadiographerWorkloadPage: React.FC<RadiographerWorkloadPageProps> = ({
       worksheet3.pageSetup.printTitlesRow = "2:2";
       if (ws4) optimizeMonthlyReadability(ws4, { names: [] });
       setMonthlyReportTitle(worksheet, `${y}年 ${mm}月放射師工作量統計`, `排班週期：${cycleText}（${dateRangeText}）；${reportReadLabel(reportRead.checkedAt)}`);
+      [worksheet, worksheet2, worksheet3].forEach(placeMonthlyAgeBeforeName);
       const buffer = await workbook.xlsx.writeBuffer();
       check();
       downloadExcelBuffer(buffer, `放射師工作量統計_${currentMonth}.xlsx`);
